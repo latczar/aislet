@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated, Image, Platform, Pressable, ScrollView, type ScrollViewInstance, StyleSheet, TextInput,
   type TextInputInstance, View, useWindowDimensions,
 } from 'react-native';
 import { ActivityIndicator, Button, Icon, IconButton, Menu, ProgressBar, Snackbar, Surface, Text, useTheme } from 'react-native-paper';
+import { type DeviceAction, actionsSupported, describe, parseActions, runAction } from '../deviceActions';
 import { engine } from '../engine';
 import { hubExtract, localHub } from '../hub';
 import { useStore } from '../store';
@@ -159,19 +160,65 @@ function Welcome({ onOpenSettings }: { onOpenSettings: () => void }) {
   );
 }
 
+/** An alarm, timer or event the AI proposed. Nothing happens until it's tapped; then the phone's own app takes over. */
+function ActionCard({ action }: { action: DeviceAction }) {
+  const theme = useTheme();
+  const [state, setState] = useState<'ready' | 'busy' | 'sent'>('ready');
+  const [problem, setProblem] = useState('');
+  const d = describe(action);
+  const go = async () => {
+    tap();
+    setProblem('');
+    setState('busy');
+    try {
+      await runAction(action);
+      setState('sent');
+    } catch (e) {
+      setProblem((e as Error).message || "Couldn't open it.");
+      setState('ready');
+    }
+  };
+  return (
+    <Surface style={[styles.actionCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
+      <View style={styles.actionCardRow}>
+        <Icon source={d.icon} size={22} color={theme.colors.onSurface} />
+        <View style={styles.actionCardText}>
+          <Text variant="titleSmall" style={{ fontFamily: FONT.semibold }}>{d.title}</Text>
+          {!!d.detail && <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>{d.detail}</Text>}
+        </View>
+        {actionsSupported && (
+          <Button
+            mode="contained-tonal" compact icon={state === 'sent' ? 'check' : undefined}
+            loading={state === 'busy'} disabled={state !== 'ready'} onPress={go}
+          >
+            {state === 'sent' ? 'Sent' : d.button}
+          </Button>
+        )}
+      </View>
+      {!actionsSupported && (
+        <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>Set it from Aislet on your phone.</Text>
+      )}
+      {!!problem && <Text variant="bodySmall" style={{ color: theme.colors.error }}>{problem}</Text>}
+    </Surface>
+  );
+}
+
 type AssistantProps = { text: string; last: boolean; streaming: boolean; busy: boolean; noted?: string[]; onRetry: () => void };
 
 // Memoised, like UserMessage: while a reply streams, only the message that's changing redraws.
-const AssistantMessage = React.memo(function AssistantMessage({ text, last, streaming, busy, noted, onRetry }: AssistantProps) {
+const AssistantMessage = React.memo(function AssistantMessage({ text: reply, last, streaming, busy, noted, onRetry }: AssistantProps) {
   const theme = useTheme();
   const [speaking, setSpeaking] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => () => stopSpeaking(), []);
+  // Action lines like [[alarm 07:30 | Wake up]] become cards and never show as text.
+  const { text, actions } = useMemo(() => parseActions(reply, streaming), [reply, streaming]);
   return (
     <View style={styles.aiRow}>
       <Image source={require('../../assets/icon.png')} style={styles.avatar} />
       <View style={styles.aiBody}>
         {text ? <Markdown text={text} /> : streaming ? <ThinkingDots /> : null}
+        {!streaming && actions.map((a, i) => <ActionCard key={i} action={a} />)}
         {!!text && !streaming && (
           <View style={styles.actions}>
             <IconButton
@@ -541,6 +588,9 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', marginLeft: -8, marginTop: -2 },
   action: { margin: 0 },
   noted: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', borderRadius: 12, paddingRight: 12, maxWidth: '100%' },
+  actionCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, gap: 6, maxWidth: 520, marginTop: 8 },
+  actionCardRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  actionCardText: { flex: 1, minWidth: 0 },
   notedIcon: { margin: 0 },
   dots: { flexDirection: 'row', gap: 5, paddingVertical: 10 },
   thinkDot: { width: 7, height: 7, borderRadius: 4 },

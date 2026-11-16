@@ -63,7 +63,8 @@ def shell(command: str, timeout: float = 30) -> str:
     # lands in another app if someone picks up the phone during a run.
     if command.startswith(('input ', 'am start')):
         front = foreground()
-        if front != PKG and not any(l in front for l in LAUNCHERS) and not (picker_open and PICKER in front):
+        allowed = (picker_open and PICKER in front) or any(o in front for o in other_app)
+        if front != PKG and not any(l in front for l in LAUNCHERS) and not allowed:
             raise CheckFailed(f'stopped: another app is in front ({front or "unknown"})')
         if panel_open():
             raise CheckFailed('stopped: the notification panel is open (someone is using the phone)')
@@ -1310,10 +1311,87 @@ def check_library_files() -> str:
         shutil.rmtree(local, ignore_errors=True)
 
 
+ACTIONS_PROMPT = 'E2E check: put Lumen review in my calendar on 2030-01-15 at 10:00 for 30 minutes'
+ACTIONS_TITLE = 'lumen review'  # compared ignoring case
+CHOOSER = 'android'  # Android's own "Complete action using" dialog
+
+
+def check_actions() -> str:
+    """The AI proposes a calendar event as a card; tapping it opens the phone's calendar filled in.
+    The event is cancelled there, never saved. Alarms and timers aren't tapped: they'd be real ones."""
+    global other_app
+    try:
+        tap(open_new_chat())
+        wait_keyboard(True)
+        type_text(ACTIONS_PROMPT)
+        time.sleep(0.5)
+        send = find(screen(), desc='Send')
+        if not send:
+            raise CheckFailed('no Send button')
+        tap(send[0])
+        wait_for('the sent message in the thread', timeout=10, text=ACTIONS_PROMPT)
+        hide_keyboard()
+        started, end = time.time(), time.time() + 180
+        while True:
+            nodes = screen()
+            if find(nodes, desc='Copy') and not find(nodes, desc='Stop'):
+                break
+            if find(nodes, text='Dismiss'):
+                raise CheckFailed('the reply failed with an error card')
+            if time.time() > end:
+                raise CheckFailed('no reply within 180 s')
+            time.sleep(1.5)
+        button = wait_for('the Add to calendar button on the card', timeout=10, text='Add to calendar')
+        nodes = screen()
+        if not any(n.text.strip().lower() == ACTIONS_TITLE for n in nodes if n.text):
+            raise CheckFailed('the card does not show the event title')
+        if any('[[' in n.text for n in nodes if n.text):
+            raise CheckFailed('the action line shows as text in the chat')
+        # From here until it's closed, the calendar may be in front.
+        other_app = ('calendar', CHOOSER)
+        tap(button)
+        until = time.time() + 10
+        while 'calendar' not in foreground():
+            if foreground() == CHOOSER:  # more than one calendar app: Android asks which, just this once
+                choice = find(screen(), text='Calendar')
+                if choice:
+                    tap(choice[0])
+                    time.sleep(1)
+                once = find(screen(), text='Just once')
+                if once:
+                    tap(once[0])
+            if time.time() > until:
+                raise CheckFailed(f'the calendar did not open ({foreground() or "unknown"} is in front)')
+            time.sleep(0.5)
+        time.sleep(2)
+        shown = ' '.join(n.text for n in screen() if n.text)
+        if ACTIONS_TITLE not in shown.lower():
+            raise CheckFailed(f'the calendar did not show the event title: {shown[:160]!r}')
+        # Leave without saving: Discard if the calendar asks, else its Cancel button, else Back. Never Save.
+        until = time.time() + 12
+        while foreground() != PKG:
+            if time.time() > until:
+                raise CheckFailed(f'did not come back to Aislet ({foreground() or "unknown"} is in front)')
+            nodes = screen()
+            button = find(nodes, text='Discard') or find(nodes, text='Cancel')
+            if button:
+                tap(button[0])
+            elif 'calendar' in foreground() or foreground() == CHOOSER:
+                key(4)
+            time.sleep(1.2)
+        return f'card shown, reply in {time.time() - started:.0f} s; the calendar opened filled in and was cancelled'
+    finally:
+        other_app = ()
+        if foreground() == PKG and not delete_test_chat():
+            print('  note: could not find the test chat to delete', file=sys.stderr)
+
+
 # The backup check drives Android's own folder and file picker, which Aislet opens. Only while it does
 # may taps go to the picker as well as to Aislet.
 PICKER = 'documentsui'
 picker_open = False
+# Other apps that a check opens on purpose, such as the calendar, which may be in front while it runs.
+other_app: tuple[str, ...] = ()
 BACKUP_DIR = '/sdcard/Documents/E2E-untethered-backups'
 BACKUP_FACT = 'E2E backup fact: restored from a backup'
 PASSPHRASE = 'E2E pass 4242 x'
@@ -1524,6 +1602,7 @@ CHECKS = {
     'layout': check_layout,
     'library': check_library,
     'library_files': check_library_files,
+    'actions': check_actions,
 }
 
 
