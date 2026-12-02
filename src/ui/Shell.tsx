@@ -18,6 +18,7 @@ import { useKeyboardInset } from './keyboard';
 import { type Incoming, useIncomingShare } from './share';
 import { focusSoon, useShortcuts } from './shortcuts';
 import { type WidgetAction, useWidgetLinks } from '../widget';
+import { useQuestionLinks } from '../dailyQuestion';
 import { FONT } from './theme';
 
 type ViewKey = 'chat' | 'memory' | 'notes' | 'settings';
@@ -32,7 +33,7 @@ export function Shell() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { newChat, busy, stop, snapshot, startView, memories, notes } = useStore();
+  const { newChat, askQuestion, busy, stop, snapshot, startView, memories, notes, loaded } = useStore();
   const [view, setView] = useState<ViewKey>(() => (ROUTES.some((r) => r.key === startView) ? (startView as ViewKey) : 'chat'));
   const [chatsOpen, setChatsOpen] = useState(false);
   const [shared, setShared] = useState<Incoming | null>(null);     // arrived from another app
@@ -78,6 +79,21 @@ export function Shell() {
     if (widget === 'talk') setTalkRequest(Date.now());
     else focusSoon('message');
   }, [widget, busy, newChat]);
+
+  // Tapping the question a day's notification opens a chat that starts with the question, ready to answer.
+  const [question, setQuestion] = useState<string | null>(null);
+  useQuestionLinks((q) => {
+    if (busy) stop();
+    setQuestion(q);
+  });
+  useEffect(() => {
+    if (!question || busy || !loaded) return;
+    askQuestion(question);
+    setView('chat');
+    setChatsOpen(false);
+    setQuestion(null);
+    focusSoon('message');
+  }, [question, busy, loaded, askQuestion]);
 
   // Remember the screen, so coming back to the app opens it again.
   useEffect(() => {

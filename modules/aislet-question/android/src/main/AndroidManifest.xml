@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the app's manifest at build time, like any Android library's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Android 13 and later ask before an app shows notifications: Aislet asks only when "A question a day" is turned on. -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Android forgets an app's alarms when the phone restarts: this puts the next question back. -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <application>
+    <!-- Not exported: only Android itself and Aislet's own notification can reach it. -->
+    <receiver
+      android:name="app.aislet.question.QuestionReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

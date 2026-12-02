@@ -66,6 +66,8 @@ export interface Settings {
   recallChats: boolean; // search earlier chats when a question looks back ("what did we say about…")
   voiceLang: string;   // phone: speech language for talking and reading aloud ('' = English)
   webSearch: boolean;  // search the web (DuckDuckGo) when a question needs current information
+  dailyQuestion: boolean; // Android: a notification a day asking something about you
+  questionTime: string;   // when it asks, "HH:MM"
 }
 
 /** Everything that moves between devices with Export / Import. */

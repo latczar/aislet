@@ -6,7 +6,9 @@ import {
   chunkText, cleanFact, compressBatches, compressMessages, conversationLearnMessages, indexChat, interviewPrompt, keywordScore, learnMessages, moreMemories, parseCompress, parseFacts, parseTidy, stopsQuestions,
   pastFacts, recallsPast, relevantMemories, searchPast, similarity, stripThinking, systemPrompt, tidyGroups, tidyMessages, titleFrom, turnContext, withoutClosingQuestion, worthLearning,
 } from './brain';
+import { type NotificationAnswer, configureQuestions, questionSupported, takeAnswers, takeAsked } from './dailyQuestion';
 import { actionsFor, actionsSupported, cardOnlyMessages, eventsOnDayAsked, missingCard, withCard } from './deviceActions';
+import { nextQuestions, parseTime, questionId } from './questions';
 import { type WebHit, needsWeb, searchWeb, webQuery } from './webSearch';
 import { engine as localEngine } from './engine';
 import { createOllamaEngine } from './engine/ollama';
@@ -28,6 +30,7 @@ const DEFAULT_SETTINGS: Settings = {
   name: '', learn: true, modelId: 'qwen3.5-4b', instructions: '', length: 'balanced', appearance: 'light',
   hubUrl: '', hubKey: '', useLaptop: true, accel: 'cpu', performance: 'balanced', haptics: true, onboarded: false,
   useLibraries: true, voiceLang: '', webSearch: false, libraryMode: 'ask', libraryChoice: {}, recallChats: true,
+  dailyQuestion: false, questionTime: '19:00',
 };
 const HISTORY = 20; // messages of the current chat the model sees, at most
 const REFIND_EVERY_MS = 5 * 60_000; // looking for a laptop that has moved asks every address on the Wi-Fi, so not too often
@@ -118,6 +121,8 @@ interface Store {
   send(text: string, attachments?: Attachments, web?: boolean): Promise<void>;
   regenerate(): Promise<void>;
   startInterview(): Promise<void>; // a "get to know me" chat
+  askQuestion(question: string): void; // a "get to know me" chat that starts with the question a day they tapped
+  setDailyQuestion(on: boolean, time?: string): Promise<void>; // Android: the question a day, and when it asks
   stop(): void;
   exportData(): Promise<void>;
   importData(): Promise<string | null>; // a summary of what was added, or null if cancelled
@@ -1251,6 +1256,89 @@ ${interviewPrompt(s.name)}` : prompt };
       { role: 'user', content: "Let's do the get-to-know-me chat. Ask me your first question.", display: 'Get to know me' });
   }, [run]);
 
+  // ---- A question a day (Android) ----
+  /** Opens a "get to know me" chat that starts with the question from the notification they tapped. */
+  const askQuestion = useCallback((question: string) => {
+    if (busyRef.current) return;
+    const now = Date.now();
+    setChat({ id: newId(), title: titleFrom(question), created: now, updated: now, mode: 'interview',
+      messages: [{ role: 'assistant', content: question }] });
+    setNoted({});
+    setFound({});
+    setError(null);
+  }, []);
+
+  /** The next questions for the phone to ask, from what memory doesn't know yet. */
+  const upcomingQuestions = useCallback(async () => {
+    const asked = await load<string[]>(KEYS.questionsAsked, []);
+    return nextQuestions(memRef.current, asked, settingsRef.current.name).map((q) => q.text);
+  }, []);
+
+  const setDailyQuestion = useCallback(async (on: boolean, time?: string) => {
+    const at = time ?? settingsRef.current.questionTime;
+    const { hour, minute } = parseTime(at);
+    await configureQuestions(on, hour, minute, on ? await upcomingQuestions() : []);
+    await updateSettings({ dailyQuestion: on, questionTime: at });
+  }, [updateSettings, upcomingQuestions]);
+
+  /**
+   * Brings in what happened in the notification while the app was closed: questions shown are remembered (so
+   * they aren't asked again soon), and answers are kept as chats, then learnt from. Then it lines up the next
+   * questions, which also puts the alarm back if Android dropped it.
+   */
+  const catchingUp = useRef(false);
+  const catchUpQuestions = useCallback(async () => {
+    if (!questionSupported || catchingUp.current) return;
+    catchingUp.current = true;
+    try {
+      const shown = takeAsked().map(questionId).filter((id): id is string => !!id);
+      if (shown.length) await save(KEYS.questionsAsked, [...await load<string[]>(KEYS.questionsAsked, []), ...shown].slice(-100));
+      const answers = takeAnswers();
+      if (answers.length) {
+        // Saved first, so an answer is never lost even if it can't be learnt from yet.
+        await save(KEYS.questionAnswers, [...await load<NotificationAnswer[]>(KEYS.questionAnswers, []), ...answers].slice(-30));
+        for (const a of answers) {
+          await saveChat({ id: newId(), title: titleFrom(a.question), created: a.at, updated: a.at, mode: 'interview',
+            messages: [{ role: 'assistant', content: a.question }, { role: 'user', content: a.answer }] });
+        }
+      }
+      const s = settingsRef.current;
+      if (s.dailyQuestion) {
+        const { hour, minute } = parseTime(s.questionTime);
+        await configureQuestions(true, hour, minute, await upcomingQuestions());
+      }
+      let waiting = await load<NotificationAnswer[]>(KEYS.questionAnswers, []);
+      if (!s.learn && waiting.length) {
+        await save(KEYS.questionAnswers, []); // learning is off: the answers stay in their chats only
+        return;
+      }
+      // One at a time, and a reply being written always comes first: what's left is tried next time.
+      while (waiting.length && !busyRef.current) {
+        const a = waiting[0];
+        const active = engineRef.current;
+        const known = relevantMemories(memRef.current, a.answer, active.where === 'phone' ? 15 : 40);
+        const reply = await active.json(learnMessages(s.name, known, a.answer, a.question), s.modelId);
+        for (const f of parseFacts(reply, known, s.name)) await learnFact(f);
+        waiting = waiting.slice(1);
+        await save(KEYS.questionAnswers, waiting);
+      }
+    } catch {
+      // learning is a bonus: anything not learnt yet is tried again when the app next comes back
+    } finally {
+      catchingUp.current = false;
+    }
+  }, [saveChat, learnFact, upcomingQuestions]);
+
+  useEffect(() => {
+    if (!loaded || !questionSupported) return;
+    const first = setTimeout(() => { catchUpQuestions(); }, 3000); // after the app has settled
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') catchUpQuestions(); });
+    return () => {
+      clearTimeout(first);
+      sub.remove();
+    };
+  }, [loaded, catchUpQuestions]);
+
   const stop = useCallback(() => engineRef.current.stop(), []);
   const clearError = useCallback(() => setError(null), []);
 
@@ -1313,7 +1401,7 @@ ${interviewPrompt(s.name)}` : prompt };
     loaded, startView, settings, updateSettings, status, refreshStatus, engine, hub, syncNow, memories, addMemory, removeMemory, proposeTidy, proposeCompress, applyTidy, undoTidy,
     notes, saveNote, deleteNote, chats, chat, openChat, newChat, deleteChat, pinChat, archiveChats, clearChats, busy, error, clearError, noted,
     undoLearnt, found, answerFromLibrary, dismissFound, setLibraryChoice,
-    send, regenerate, startInterview, stop, exportData, importData, snapshot, restore,
+    send, regenerate, startInterview, askQuestion, setDailyQuestion, stop, exportData, importData, snapshot, restore,
     libraries, refreshLibraries, allowLibraries, moveLibraries, removeLibrary, openLibraryFolder: fileLibrary?.openFolder ?? null,
   };
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

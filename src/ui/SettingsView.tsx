@@ -28,6 +28,8 @@ import { SHORTCUTS } from './shortcuts';
 import { FONT, STATUS_COLOURS } from './theme';
 import { offlineLanguages, voiceSupported } from './voice';
 import { addWidget, widgetSupported } from '../widget';
+import { questionSupported } from '../dailyQuestion';
+import { QuestionRows } from './QuestionRows';
 
 function Section({ title, children, footer }: { title: string; children: React.ReactNode; footer?: string }) {
   const theme = useTheme();
@@ -1095,6 +1097,12 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
                 left={(p) => <List.Icon {...p} icon="history" />}
                 right={(p) => <Switch style={p.style} value={settings.recallChats !== false} onValueChange={(v) => updateSettings({ recallChats: v })} />}
               />
+              {questionSupported && (
+                <>
+                  <Divider />
+                  <QuestionRows onToast={setToast} />
+                </>
+              )}
             </Section>
 
           {voiceSupported && (

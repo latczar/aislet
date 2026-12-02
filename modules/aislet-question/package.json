@@ -1,0 +1,7 @@
+{
+  "name": "aislet-question",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aislet's question a day: one notification a day that asks something about you, answered in the notification or the app.",
+  "license": "GPL-3.0-or-later"
+}

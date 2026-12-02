@@ -5,6 +5,8 @@ import {
 } from 'react-native-paper';
 import { PageTitle } from './PageTitle';
 import { CATEGORIES, type TidyChange } from '../brain';
+import { questionSupported } from '../dailyQuestion';
+import { QuestionRows } from './QuestionRows';
 import { type TidyUndo, useStore } from '../store';
 import type { Memory } from '../types';
 import { Field } from './Field';
@@ -142,6 +144,12 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
             </Button>
           )}
         />
+        {questionSupported && (
+          <>
+            <Divider />
+            <QuestionRows onToast={(message) => show(message)} />
+          </>
+        )}
         <Divider />
         <Row
           title="Tidy up memory"

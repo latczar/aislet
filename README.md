@@ -53,6 +53,7 @@ To link them, open Settings → Home on both, tap **Scan the laptop's code** on 
 - Learns lasting facts about you as you talk, including corrections like "shorter, please". Each one shows under the reply with Undo. When something changes, like a new job, the old fact is kept as no longer true. See, edit or forget them all in Memory.
 - Ask "what did we say about…" and it looks back at your earlier chats on that device.
 - "Get to know me" asks a few questions so it starts off knowing you. "Tidy up" finds duplicate or out-of-date facts, and "Compress" merges related facts into fewer, shorter ones. You approve each change, and can undo them.
+- On Android, switch on "A question a day" (on the Memory page) and a notification asks one thing about you at a time you choose. Answer it in the notification, or tap it to answer in a chat. It skips what it already knows, and asks less often if a few go unanswered. The questions come from the app itself, so nothing goes online.
 - Searches your notes when it answers, and follows your own instructions and preferred answer length. Save any answer to Notes with one tap.
 
 **Answers from offline libraries**
