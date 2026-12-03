@@ -86,8 +86,12 @@ const known2 = [
   fact('old', 'Sam used to live in Leeds', 'about', { until: '2026-11-20' }),
   { id: 'new', fact: 'Sam has a sister called Ana', added: '2026-12-02', category: 'people' },
   fact('long', `Sam ${'really '.repeat(20)}likes long walks`),
+  fact('nick', 'Sam goes by Sammy, short for Samantha'),
+  fact('kid', 'Sam has a daughter called Ana', 'people'),
 ];
 const follows = q.followUps(known2, 'Sam', now);
+check('follow-up: never about their name', !follows.some((x) => x.id === 'follow:nick'));
+check('follow-up: someone "called" something still counts', follows.some((x) => x.id === 'follow:kid'));
 check('follow-up: asks how a goal is going', follows.some((x) => x.id === 'follow:g1' && x.text === 'You told me: "Learning Python towards a job in data". How\'s it going?'), JSON.stringify(follows.map((x) => x.text)));
 check('follow-up: projects ask what is next', follows.some((x) => x.id === 'follow:p1' && /what's next\?$/.test(x.text)));
 check('follow-up: never about preferences', !follows.some((x) => x.id === 'follow:pr'));

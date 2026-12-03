@@ -120,6 +120,7 @@ const FOLLOW_UP_EVERY = 3;
 /** A fact is followed up only once it's a few days old, so it doesn't ask about what was said yesterday. */
 const FOLLOW_UP_AFTER_DAYS = 3;
 const MAX_FOLLOWED = 90; // a fact shortened to more than this is too long to quote in a notification
+const NOT_FOLLOWED = /\b(?:goes by|known as|nickname|(?:first |last |full )?name(?:'s| is)|pronouns?|years old|aged? \d|birthday|born)\b/i;
 
 /** Asking more about a fact, by its part of memory. Preferences are how to answer, so they aren't followed up. */
 const FOLLOW_UP: Partial<Record<MemoryCategory, (fact: string) => string>> = {
@@ -140,6 +141,8 @@ export function followUps(memories: Memory[], name: string, now = new Date()): D
     const category = m.category ?? 'about';
     const ask = FOLLOW_UP[category];
     if (!ask || m.until || m.added > before) continue;
+    // Who they are on paper (a name, pronouns, an age, a birthday) has no story to follow up.
+    if (NOT_FOLLOWED.test(m.fact)) continue;
     const short = shortFact(name, m.fact).replace(/"/g, "'");
     if (short.length > MAX_FOLLOWED) continue;
     out.push({ id: `follow:${m.id}`, text: ask(short), category });

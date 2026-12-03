@@ -28,7 +28,7 @@ object Reminders {
   private const val MAX = 50
   private const val MAX_TEXT = 120
   private const val DAY_MS = 24 * 60 * 60 * 1000L
-  private const val WINDOW_MS = 5 * 60 * 1000L
+  private const val WINDOW_MS = 10 * 60 * 1000L // Android won't make it shorter without the exact-alarm permission
 
   private val lock = Any()
 
