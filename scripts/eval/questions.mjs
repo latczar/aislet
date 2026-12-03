@@ -49,6 +49,13 @@ check('skips what memory already answers: length', !got.has('length'));
 check('skips what memory already answers: pets', !got.has('pets'));
 check('skips what memory already answers: area', !got.has('area'));
 check('skips what memory already answers: learning', !got.has('learning'));
+const skips = (text, category, id) => !q.nextQuestions([fact('x', text, category)], [], 'Sam', 80).some((x) => x.id === id);
+check('skips: British English answers the spelling question', skips('Sam prefers British English', 'preferences', 'spelling'));
+check('skips: a vegetarian answers the food question', skips('Sam is vegetarian', 'about', 'food-avoid'));
+check('skips: a planner answers how they keep track', skips('Sam plans their day in a paper planner', 'preferences', 'planning'));
+check('skips: a garden answers the home project question', skips('Sam is redoing the garden this spring', 'projects', 'home-project'));
+check('skips: a long-term aim answers the few-years question', skips('Sam wants to run their own studio in five years', 'goals', 'few-years'));
+check('does not skip on an unrelated fact', !skips('Sam likes jazz', 'about', 'food-avoid'));
 check('a fact no longer true answers nothing', q.nextQuestions([fact('f', 'Sam has a dog', 'people', { until: '2026-10-01' })], [], '', 40).some((x) => x.id === 'pets'));
 check('a name in Settings answers "what should I call you"', !got.has('name') && q.nextQuestions([], [], '', 40).some((x) => x.id === 'name'));
 check('"a cat called Miso" does not answer the name question', q.nextQuestions([fact('c', 'Sam has a cat called Miso', 'people')], [], '', 40).some((x) => x.id === 'name'));
@@ -69,6 +76,35 @@ next = q.nextQuestions([], everyId, '', 40);
 check('once every question has been asked, it starts again', next.length > 0);
 check('but not with the ten most recent', !next.some((x) => everyId.slice(-10).includes(x.id)));
 check('asks for fewer when fewer are left', q.nextQuestions([], everyId.slice(0, -2), '', 7).length === 2);
+
+// ---- Asking more about what it already knows ----
+const now = new Date('2026-12-03T20:00:00Z');
+const known2 = [
+  fact('g1', 'Sam is learning Python towards a job in data', 'goals'),
+  fact('p1', 'Sam is building a shed in the garden', 'projects'),
+  fact('pr', 'Sam prefers short answers', 'preferences'),
+  fact('old', 'Sam used to live in Leeds', 'about', { until: '2026-11-20' }),
+  { id: 'new', fact: 'Sam has a sister called Ana', added: '2026-12-02', category: 'people' },
+  fact('long', `Sam ${'really '.repeat(20)}likes long walks`),
+];
+const follows = q.followUps(known2, 'Sam', now);
+check('follow-up: asks how a goal is going', follows.some((x) => x.id === 'follow:g1' && x.text === 'You told me: "Learning Python towards a job in data". How\'s it going?'), JSON.stringify(follows.map((x) => x.text)));
+check('follow-up: projects ask what is next', follows.some((x) => x.id === 'follow:p1' && /what's next\?$/.test(x.text)));
+check('follow-up: never about preferences', !follows.some((x) => x.id === 'follow:pr'));
+check('follow-up: never about something no longer true', !follows.some((x) => x.id === 'follow:old'));
+check('follow-up: not about a fact learnt in the last few days', !follows.some((x) => x.id === 'follow:new'));
+check('follow-up: not when the fact is too long to quote', !follows.some((x) => x.id === 'follow:long'));
+check('follow-up: fits the notification', follows.every((x) => x.text.length <= 200));
+let mixed = q.nextQuestions(known2, [], 'Sam', 7, now);
+check('every third question is a follow-up', mixed[2].id.startsWith('follow:') && !mixed[0].id.startsWith('follow:') && !mixed[1].id.startsWith('follow:'),
+  mixed.map((x) => x.id).join());
+check('no question twice in a mixed batch', new Set(ids(mixed)).size === mixed.length);
+mixed = q.nextQuestions(known2, ['follow:g1', 'follow:p1'], 'Sam', 40, now);
+check('a follow-up already asked is never asked again', !mixed.some((x) => x.id === 'follow:g1' || x.id === 'follow:p1'));
+mixed = q.nextQuestions(known2, ids(all), 'Sam', 7, now);
+check('when the list is used up, follow-ups still come', mixed.some((x) => x.id.startsWith('follow:')));
+check('questionId finds a follow-up by its text', q.questionId(follows[0].text, known2, 'Sam') === follows[0].id);
+check('questionId: a follow-up about a fact since forgotten is null', q.questionId(follows[0].text, [], 'Sam') === null);
 
 check('questionId finds a question by its text', q.questionId(all[3].text) === all[3].id);
 check('questionId: unknown text is null', q.questionId('What is your bank PIN?') === null);

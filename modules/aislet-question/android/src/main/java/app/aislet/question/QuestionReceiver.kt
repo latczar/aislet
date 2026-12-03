@@ -14,8 +14,14 @@ class QuestionReceiver : BroadcastReceiver() {
       DailyQuestion.ACTION_ASK -> DailyQuestion.ask(context)
       DailyQuestion.ACTION_REPLY -> DailyQuestion.reply(context, intent)
       DailyQuestion.ACTION_NOT_NOW -> DailyQuestion.notNow(context)
+      Reminders.ACTION_DUE -> intent.getStringExtra(Reminders.EXTRA_ID)?.let { Reminders.due(context, it) }
+      Reminders.ACTION_DONE -> intent.getStringExtra(Reminders.EXTRA_ID)?.let { Reminders.done(context, it) }
+      Reminders.ACTION_TOMORROW -> intent.getStringExtra(Reminders.EXTRA_ID)?.let { Reminders.tomorrow(context, it) }
       Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
-      Intent.ACTION_TIMEZONE_CHANGED -> DailyQuestion.schedule(context)
+      Intent.ACTION_TIMEZONE_CHANGED -> {
+        DailyQuestion.schedule(context)
+        Reminders.scheduleAll(context)
+      }
     }
   }
 }

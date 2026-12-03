@@ -1291,7 +1291,8 @@ ${interviewPrompt(s.name)}` : prompt };
     if (!questionSupported || catchingUp.current) return;
     catchingUp.current = true;
     try {
-      const shown = takeAsked().map(questionId).filter((id): id is string => !!id);
+      const shown = takeAsked().map((text) => questionId(text, memRef.current, settingsRef.current.name))
+        .filter((id): id is string => !!id);
       if (shown.length) await save(KEYS.questionsAsked, [...await load<string[]>(KEYS.questionsAsked, []), ...shown].slice(-100));
       const answers = takeAnswers();
       if (answers.length) {

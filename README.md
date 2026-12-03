@@ -53,7 +53,9 @@ To link them, open Settings → Home on both, tap **Scan the laptop's code** on 
 - Learns lasting facts about you as you talk, including corrections like "shorter, please". Each one shows under the reply with Undo. When something changes, like a new job, the old fact is kept as no longer true. See, edit or forget them all in Memory.
 - Ask "what did we say about…" and it looks back at your earlier chats on that device.
 - "Get to know me" asks a few questions so it starts off knowing you. "Tidy up" finds duplicate or out-of-date facts, and "Compress" merges related facts into fewer, shorter ones. You approve each change, and can undo them.
-- On Android, switch on "A question a day" (on the Memory page) and a notification asks one thing about you at a time you choose. Answer it in the notification, or tap it to answer in a chat. It skips what it already knows, and asks less often if a few go unanswered. The questions come from the app itself, so nothing goes online.
+- On Android, switch on "A question a day" (on the Memory page) and a notification asks one thing about you at a time you choose. Answer it in the notification, or tap it to answer in a chat; "Try one now" shows you one straight away. There are over 50 questions. It skips what it already knows, never repeats one until it has asked the rest, and asks less often if a few go unanswered. Every third question follows up on something you told it before ("How's it going?"), so it keeps up as things change. The questions come from the app itself, so nothing goes online.
+- On Android, when you say you need to do something ("I need to renew my passport"), it offers to remind you: this evening, tomorrow morning or next week. The reminder comes as a notification with Done and Tomorrow, and the Notes page lists the ones waiting. They stay on the phone.
+- In Memory, a section with lots of facts shows as one short summary, so it stays easy to read. Tap "Show each fact" to edit or forget one.
 - Searches your notes when it answers, and follows your own instructions and preferred answer length. Save any answer to Notes with one tap.
 
 **Answers from offline libraries**

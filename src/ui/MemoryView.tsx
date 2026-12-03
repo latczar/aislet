@@ -4,7 +4,7 @@ import {
   ActivityIndicator, Button, Checkbox, Dialog, Divider, Icon, IconButton, List, Portal, Searchbar, Snackbar, Surface, Switch, Text, useTheme,
 } from 'react-native-paper';
 import { PageTitle } from './PageTitle';
-import { CATEGORIES, type TidyChange } from '../brain';
+import { CATEGORIES, type TidyChange, factSummary } from '../brain';
 import { questionSupported } from '../dailyQuestion';
 import { QuestionRows } from './QuestionRows';
 import { type TidyUndo, useStore } from '../store';
@@ -18,6 +18,8 @@ import { FONT } from './theme';
 const SHOWN = 5;
 /** Beyond this many current facts, a search box helps find one. */
 const SEARCH_FROM = 20;
+/** From this many facts, a section starts as one short summary, with "Show each fact" to see, edit or forget them. */
+const SUMMARY_FROM = 4;
 
 /** One suggested change: what goes, what replaces it and why. */
 function TidyItem({ change, memories, checked, onToggle }: { change: TidyChange; memories: Memory[]; checked: boolean; onToggle: () => void }) {
@@ -58,6 +60,8 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
   // Sections folded away (what's no longer true starts folded), and sections showing all their facts.
   const [folded, setFolded] = useState<Set<string>>(() => new Set(['earlier']));
   const [showAll, setShowAll] = useState<Set<string>>(() => new Set());
+  // Long sections show a summary until "Show each fact" lists them one by one.
+  const [listed, setListed] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState('');
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
@@ -220,6 +224,19 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
           const newest = [...group].reverse(); // newest first, so what it just learnt is never hidden
           const long = !searching && newest.length > SHOWN + 1; // hiding a single fact behind a button isn't worth it
           const shown = long && !showAll.has(id) ? newest.slice(0, SHOWN) : newest;
+          const canSummarise = !searching && id !== 'earlier' && group.length >= SUMMARY_FROM;
+          const summary = canSummarise && !listed.has(id);
+          const switchView = (label: string, icon: string) => (
+            <>
+              <Divider />
+              <List.Item
+                title={label}
+                titleStyle={{ color: theme.colors.primary, fontFamily: FONT.medium }}
+                onPress={() => setListed((l) => flip(l, id))}
+                right={(p) => <List.Icon {...p} icon={icon} color={theme.colors.primary} />}
+              />
+            </>
+          );
           return (
             <View key={id} style={styles.group}>
               <Pressable
@@ -233,7 +250,13 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
                 <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>{title} · {group.length}</Text>
                 <Icon source={isFolded ? 'chevron-right' : 'chevron-down'} size={18} color={theme.colors.onSurfaceVariant} />
               </Pressable>
-              {!isFolded && (
+              {!isFolded && summary && (
+                <Surface style={card} elevation={0}>
+                  <Text variant="bodyMedium" style={styles.summary}>{factSummary(settings.name, group)}</Text>
+                  {switchView(`Show each fact (${group.length})`, 'chevron-down')}
+                </Surface>
+              )}
+              {!isFolded && !summary && (
                 <Surface style={card} elevation={0}>
                   {shown.map((m, i) => (
                     <View key={m.id}>
@@ -267,6 +290,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
                       />
                     </>
                   )}
+                  {canSummarise && switchView('Show as a summary', 'chevron-up')}
                 </Surface>
               )}
             </View>
@@ -317,6 +341,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 18, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 24, paddingVertical: 12 },
   iconAction: { margin: 0 },
+  summary: { paddingHorizontal: 16, paddingVertical: 14, lineHeight: 24 },
   flex: { flex: 1 },
   empty: { padding: 4 },
   group: { gap: 8 },

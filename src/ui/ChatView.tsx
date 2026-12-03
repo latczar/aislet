@@ -21,6 +21,9 @@ import { FONT, STATUS_COLOURS } from './theme';
 import type { Incoming } from './share';
 import { registerFocus } from './shortcuts';
 import { useVoice, voiceSupported } from './voice';
+import { askForNotifications, openNotificationSettings } from '../dailyQuestion';
+import { cancelReminder, listReminders, remind, remindersSupported, whenLabel } from '../reminders';
+import { reminderTimes, todoFrom } from '../todos';
 import { useBackCloses } from './back';
 
 const SUGGESTIONS = [
@@ -308,6 +311,9 @@ function Sources({ sources }: { sources: { title: string; url: string }[] }) {
 type AssistantProps = {
   index: number; text: string; asked: string; last: boolean; streaming: boolean; busy: boolean; noted?: Learnt[]; saved: boolean;
   offerKeep?: boolean; onKeepDismiss?: (index: number) => void; // "Keep this in Notes?" under a plan or list
+  // "Remind you to …?" when they said they need to do something (src/todos.ts); remindAt once it's set
+  remindTodo?: string; remindAt?: number; onRemind?: (index: number, at: number) => void;
+  onRemindUndo?: (index: number) => void; onRemindDismiss?: (index: number) => void;
   searched?: Message['searched']; found?: LibraryHit[]; onRetry: () => void; onSave: (index: number) => void;
   preparing?: boolean; // the phone's model is still loading or reading ahead
   onUndo: (index: number, item: Learnt) => void; onAnswerFrom: (index: number) => void;
@@ -352,10 +358,46 @@ function LibraryOffer({ index, hits, busy, onAnswerFrom, onLibraryChoice }: {
   );
 }
 
+/** "Remind you to renew your passport?" with a few times to pick, or "Reminder set" with Undo once one is picked. */
+function RemindOffer({ index, todo, at, onRemind, onUndo, onDismiss }: {
+  index: number; todo: string; at?: number; onRemind?: (index: number, at: number) => void;
+  onUndo?: (index: number) => void; onDismiss?: (index: number) => void;
+}) {
+  const theme = useTheme();
+  if (at) {
+    return (
+      <View style={[styles.keep, { borderColor: theme.colors.outlineVariant }]}>
+        <Icon source="bell-check-outline" size={16} color={theme.colors.primary} />
+        <Text variant="labelMedium" style={[styles.flex, { color: theme.colors.onSurfaceVariant }]} numberOfLines={2}>
+          Reminder set for {whenLabel(at)}
+        </Text>
+        <Button compact onPress={() => { tap(); onUndo?.(index); }} accessibilityLabel="Undo the reminder">Undo</Button>
+      </View>
+    );
+  }
+  const what = todo.charAt(0).toLowerCase() + todo.slice(1);
+  return (
+    <View style={[styles.actionCard, { borderColor: theme.colors.outlineVariant }]}>
+      <View style={styles.actionCardRow}>
+        <Icon source="bell-outline" size={18} color={theme.colors.primary} />
+        <Text variant="bodyMedium" style={styles.flex}>Remind you to {what}?</Text>
+        <IconButton icon="close" size={16} style={styles.action} accessibilityLabel="No reminder" onPress={() => onDismiss?.(index)} />
+      </View>
+      <View style={styles.remindTimes}>
+        {reminderTimes().map((t) => (
+          <Button key={t.label} compact mode="contained-tonal" onPress={() => { tap(); onRemind?.(index, t.at); }} accessibilityLabel={`Remind you ${whenLabel(t.at)}`}>
+            {t.label}
+          </Button>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 // Memoised, like UserMessage: while a reply streams, only the message that's changing redraws.
 const AssistantMessage = React.memo(function AssistantMessage({
   index, text: reply, asked, last, streaming, busy, noted, saved, searched, found, preparing, onRetry, onSave, onUndo, onAnswerFrom,
-  onLibraryChoice, offerKeep, onKeepDismiss,
+  onLibraryChoice, offerKeep, onKeepDismiss, remindTodo, remindAt, onRemind, onRemindUndo, onRemindDismiss,
 }: AssistantProps) {
   const theme = useTheme();
   const [speaking, setSpeaking] = useState(false);
@@ -425,6 +467,9 @@ const AssistantMessage = React.memo(function AssistantMessage({
             <Button compact mode="contained-tonal" onPress={() => { tap(); onSave(index); }} accessibilityLabel="Keep this in Notes">Save</Button>
             <IconButton icon="close" size={16} style={styles.action} accessibilityLabel="Don't keep" onPress={() => onKeepDismiss?.(index)} />
           </View>
+        )}
+        {!!remindTodo && !streaming && (
+          <RemindOffer index={index} todo={remindTodo} at={remindAt} onRemind={onRemind} onUndo={onRemindUndo} onDismiss={onRemindDismiss} />
         )}
         {last && !streaming && !!found?.length && (
           <LibraryOffer index={index} hits={found} busy={busy} onAnswerFrom={onAnswerFrom} onLibraryChoice={onLibraryChoice} />
@@ -884,7 +929,10 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
   const showCopied = useCallback(() => setToast('Copied'), []);
   const messages = chat?.messages ?? [];
   const ready = !!status?.ready;
+  // The latest reply, which can be tried again. A question a day's chat starts with Aislet's question, which
+  // isn't a reply to anything, so it has no "Try again".
   const lastAi = messages.map((m) => m.role).lastIndexOf('assistant');
+  const lastReply = messages.slice(0, Math.max(lastAi, 0)).some((m) => m.role === 'user') ? lastAi : -1;
   // An answer already in Notes (word for word) shows as saved, so it isn't saved twice.
   const noteTexts = useMemo(() => new Set(notes.map((n) => n.text)), [notes]);
   const messagesRef = useRef(messages);
@@ -911,6 +959,50 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
   useEffect(() => setNoKeep({}), [chat?.id]);
   const dismissKeep = useCallback((i: number) => setNoKeep((k) => ({ ...k, [i]: true })), []);
   const askedBefore = (i: number) => { const q = messages[i - 1]; return q?.role === 'user' ? (q.display ?? q.content) : ''; };
+  // "Remind you to …?" under the latest reply when the message before it says they need to do something. Offered only
+  // while the chat is fresh, so opening an old chat doesn't bring its to-dos up again; a reminder that's set shows as
+  // set for as long as it's waiting. Its id is the chat's and the message's, so each message gets one at most.
+  const chatId = chat?.id;
+  const [reminded, setReminded] = useState<Record<string, number>>({});
+  const [noRemind, setNoRemind] = useState<Record<string, true>>({});
+  useEffect(() => { setReminded(Object.fromEntries(listReminders().map((r) => [r.id, r.at]))); }, [chatId]);
+  const remindId = (i: number) => `${chatId}-${i}`;
+  const fresh = !!chat && Date.now() - chat.updated < 30 * 60_000;
+  const setReminder = useCallback(async (i: number, at: number) => {
+    const q = messagesRef.current[i - 1];
+    const text = q?.role === 'user' ? todoFrom(q.display ?? q.content) : null;
+    if (!text || !chatId) return;
+    try {
+      const allowed = await askForNotifications();
+      if (allowed === 'denied') { setToast('Reminders need notifications. Allow them to set one.'); return; }
+      if (allowed === 'blocked') {
+        setToast("Notifications are off for Aislet. Turn them on in your phone's settings, then try again.");
+        openNotificationSettings();
+        return;
+      }
+      const id = `${chatId}-${i}`;
+      if (!(await remind(id, text, at))) {
+        setToast(at < Date.now() ? 'That time has gone by. Pick another.' : "Couldn't set it: you have 50 reminders waiting. Clear some in Notes first.");
+        return;
+      }
+      setReminded((r) => ({ ...r, [id]: at }));
+    } catch {
+      setToast("Couldn't set the reminder. Try again.");
+    }
+  }, [chatId]);
+  const undoReminder = useCallback((i: number) => {
+    const id = `${chatId}-${i}`;
+    cancelReminder(id).then(() => {
+      setReminded((r) => { const { [id]: _gone, ...rest } = r; return rest; });
+      setToast('Reminder removed');
+    }).catch(() => setToast("Couldn't remove the reminder. Try again."));
+  }, [chatId]);
+  const dismissReminder = useCallback((i: number) => setNoRemind((n) => ({ ...n, [`${chatId}-${i}`]: true })), [chatId]);
+  const remindTodo = (i: number) => {
+    const id = remindId(i);
+    const offer = reminded[id] || (remindersSupported && fresh && i === lastReply && !busy && !noRemind[id]);
+    return offer ? todoFrom(askedBefore(i)) ?? undefined : undefined;
+  };
   // The ask before a reply and the two before that, as the app looks at when it adds the alarm instructions: "make it
   // 7:30" after "every weekday at 7" still repeats.
   const asksBefore = (i: number) => messages.slice(0, i).filter((q) => q.role === 'user').slice(-3)
@@ -959,11 +1051,13 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
               <UserMessage key={i} message={m} onCopied={showCopied} />
             ) : (
               <AssistantMessage
-                key={i} index={i} text={m.content} asked={asksBefore(i)} last={i === lastAi} streaming={busy && i === messages.length - 1}
+                key={i} index={i} text={m.content} asked={asksBefore(i)} last={i === lastReply} streaming={busy && i === messages.length - 1}
                 busy={busy} noted={noted[i]} saved={noteTexts.has(shownText(m.content).trim())} searched={m.searched} preparing={m.preparing}
                 found={found[i]} onRetry={regenerate} onSave={saveToNotes} onUndo={undo} onAnswerFrom={answerFrom}
                 onLibraryChoice={chooseLibrary} onKeepDismiss={dismissKeep}
                 offerKeep={i === lastAi && !busy && !noKeep[i] && worthKeeping(askedBefore(i), m.content)}
+                remindTodo={remindTodo(i)} remindAt={reminded[remindId(i)]} onRemind={setReminder}
+                onRemindUndo={undoReminder} onRemindDismiss={dismissReminder}
               />
             ),
           )
@@ -1025,6 +1119,7 @@ const styles = StyleSheet.create({
   undo: { marginVertical: 0, marginLeft: 4, minWidth: 0 },
   undoLabel: { marginVertical: 4, marginHorizontal: 8 },
   offerActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4 },
+  remindTimes: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 30 },
   dots: { flexDirection: 'row', gap: 5, paddingVertical: 10 },
   thinkDot: { width: 7, height: 7, borderRadius: 4 },
   searched: { flexDirection: 'row', alignItems: 'center', gap: 6 },

@@ -21,7 +21,7 @@ import java.util.Calendar
  * the notification, tap it to answer in a chat, or tap "Not now". Everything stays on the phone: the questions
  * come from the app (src/questions.ts), and answers wait here until the app next opens and learns from them.
  *
- * The alarm is inexact (Android may deliver it a few minutes late), so it needs no exact-alarm permission. After
+ * The alarm comes within 10 minutes of the time (setWindow), so it needs no exact-alarm permission. After
  * EASE_AFTER questions in a row go unanswered, it asks every EASE_DAYS days instead, until one is answered.
  */
 object DailyQuestion {
@@ -50,6 +50,7 @@ object DailyQuestion {
   private const val MAX_QUESTION = 200
   private const val MAX_ANSWER = 2000
   private const val MAX_WAITING = 30
+  private const val WINDOW_MS = 10 * 60 * 1000L
 
   private val lock = Any()
 
@@ -162,7 +163,9 @@ object DailyQuestion {
       if (!p.getBoolean(ON, false)) return
       nextAt(p.getInt(HOUR, 19), p.getInt(MINUTE, 0), p.getInt(LAST_DAY, 0), p.getInt(IGNORED, 0), Calendar.getInstance())
     }
-    alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+    // A 10-minute window: an inexact alarm (setAndAllowWhileIdle) may come up to an hour late, and exact ones need
+    // a permission Android 14+ denies by default. Only when the phone is fast asleep in Doze can it come later.
+    alarms.setWindow(AlarmManager.RTC_WAKEUP, at, WINDOW_MS, pending)
   }
 
   /**
@@ -212,6 +215,26 @@ object DailyQuestion {
     }
     if (question != null) show(context, question)
     schedule(context)
+  }
+
+  /** "Ask now", to see what it's like: the next question straight away, leaving the daily one as it is. */
+  fun askNow(context: Context): Boolean {
+    val question = synchronized(lock) {
+      val p = prefs(context)
+      if (!p.getBoolean(ON, false) || !allowed(context)) return false
+      val queue = readList(p.getString(QUEUE, "[]"))
+      if (queue.isEmpty()) return false
+      val next = queue.removeAt(0)
+      val asked = readList(p.getString(ASKED, "[]")).apply { add(next) }.takeLast(MAX_QUEUE)
+      p.edit()
+        .putString(QUEUE, JSONArray(queue).toString())
+        .putString(ASKED, JSONArray(asked).toString())
+        .putString(SHOWN, next)
+        .commit()
+      next
+    }
+    show(context, question)
+    return true
   }
 
   private fun ensureChannel(context: Context) {

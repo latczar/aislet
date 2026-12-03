@@ -224,5 +224,17 @@ check('compress: long lists go in requests of 20 at most', brain.compressBatches
 const asked = brain.compressMessages('Sam', pets.slice(0, 3));
 check('compress: the prompt numbers the facts without dates', asked[1].content.includes('1. Sam has a cat called Biscuit') && !asked[1].content.includes('2026'));
 
+// ---- The Memory page's summary of a section (only for showing: facts aren't changed) ----
+check('summary: name and "is a" dropped', brain.shortFact('Sam', 'Sam is a basketball player.') === 'Basketball player');
+check('summary: other verbs kept', brain.shortFact('Sam', 'Sam goes to the gym every day') === 'Goes to the gym every day');
+check('summary: "is" before a description dropped', brain.shortFact('Sam', 'Sam is based in Leeds') === 'Based in Leeds');
+check('summary: "is" before a number kept', brain.shortFact('Sam', 'Sam is 34') === 'Is 34');
+check("summary: possessive name dropped", brain.shortFact('Sam', "Sam's sister is called Ana") === 'Sister is called Ana');
+check('summary: "the user" dropped when there is no name', brain.shortFact('', 'The user prefers short answers') === 'Prefers short answers');
+check('summary: a fact without the name is left as it is', brain.shortFact('Sam', 'Wants designs to look polished') === 'Wants designs to look polished');
+check('summary: a name inside the fact is kept', brain.shortFact('Sam', 'Samantha is Sam\'s cousin') === 'Samantha is Sam\'s cousin');
+check('summary: newest first, joined with dots',
+  brain.factSummary('Sam', [fact('1', 'Sam is a nurse'), fact('2', 'Sam likes climbing')]) === 'Likes climbing · Nurse');
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

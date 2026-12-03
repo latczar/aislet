@@ -16,7 +16,16 @@ class QuestionModule : Module() {
       DailyQuestion.configure(context, on, hour, minute, questions)
     }
 
+    AsyncFunction("askNow") { DailyQuestion.askNow(context) }
+
     Function("takeAnswers") { DailyQuestion.takeAnswers(context) }
+
+    // Follow-up reminders (Reminders.kt)
+    AsyncFunction("remind") { id: String, text: String, at: Double -> Reminders.add(context, id, text, at.toLong()) }
+
+    AsyncFunction("cancelReminder") { id: String -> Reminders.cancel(context, id) }
+
+    Function("reminders") { Reminders.list(context) }
 
     Function("takeAsked") { DailyQuestion.takeAsked(context) }
 

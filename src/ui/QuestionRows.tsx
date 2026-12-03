@@ -2,7 +2,7 @@
 import React, { useCallback, useState } from 'react';
 import { View } from 'react-native';
 import { Button, Divider, List, Menu, Switch } from 'react-native-paper';
-import { askForNotifications, openNotificationSettings } from '../dailyQuestion';
+import { askForNotifications, askNow, notificationsAllowed, openNotificationSettings } from '../dailyQuestion';
 import { QUESTION_TIMES, parseTime } from '../questions';
 import { useStore } from '../store';
 import { useBackCloses } from './back';
@@ -83,6 +83,27 @@ export function QuestionRows({ onToast }: { onToast: (message: string) => void }
                   ))}
                 </Menu>
               </View>
+            )}
+          />
+          <Divider />
+          <Row
+            title="Try one now"
+            description="Sends the next question straight away, to see what it's like"
+            left={(p) => <List.Icon {...p} icon="bell-outline" />}
+            right={(p) => (
+              <Button
+                mode="contained-tonal" compact style={p.style}
+                onPress={async () => {
+                  const sent = await askNow().catch(() => false);
+                  if (!sent) {
+                    onToast(notificationsAllowed()
+                      ? 'No new questions just now. Check back in a few days.'
+                      : "Notifications are off for Aislet. Turn them on in your phone's settings.");
+                  }
+                }}
+              >
+                Ask now
+              </Button>
             )}
           />
         </>

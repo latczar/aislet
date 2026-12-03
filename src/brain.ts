@@ -264,6 +264,25 @@ export function personalStarters(name: string, memories: Memory[]): Starter[] {
   return starters;
 }
 
+/**
+ * A fact shortened for the Memory page's summary of a section: without their name at the start, or "is a/an"
+ * ("Lat is a basketball athlete" → "Basketball athlete", "Lat goes to the gym" → "Goes to the gym"). Only for
+ * showing: the fact itself is never changed.
+ */
+export function shortFact(name: string, fact: string): string {
+  const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lead = new RegExp(`^(?:${escaped ? `${escaped}|` : ''}the user)(?:'s|’s)?\\s+`, 'i');
+  const f = fact.trim().replace(/[.!]+$/, '').replace(lead, '')
+    .replace(/^(?:is|are) (?:an?|the) (?=\S)/i, '') // "is a basketball athlete" → "basketball athlete"
+    .replace(/^(?:is|are) (?=[^\d\s])/i, '');        // "is based in Leeds" → "based in Leeds" ("is 34" stays)
+  return f ? f.charAt(0).toUpperCase() + f.slice(1) : fact.trim();
+}
+
+/** A section of memory as one short paragraph, newest first: "Basketball athlete · Goes to the gym every day · …". */
+export function factSummary(name: string, facts: Memory[]): string {
+  return [...facts].reverse().map((m) => shortFact(name, m.fact)).join(' · ');
+}
+
 /** Extra instructions for a "Get to know me" chat. */
 export function interviewPrompt(name: string): string {
   const who = name || 'the user';

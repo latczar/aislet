@@ -1,6 +1,7 @@
-import React, { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { Button, Divider, List, Surface, Text, useTheme } from 'react-native-paper';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, ScrollView, StyleSheet, View } from 'react-native';
+import { Button, Divider, IconButton, List, Surface, Text, useTheme } from 'react-native-paper';
+import { type Reminder, cancelReminder, listReminders, remindersSupported, whenLabel } from '../reminders';
 import { useBackCloses } from './back';
 import { PageTitle } from './PageTitle';
 import { useStore } from '../store';
@@ -70,6 +71,41 @@ function Editor({ note, onDone }: { note: Partial<Note>; onDone: () => void }) {
   );
 }
 
+/** Reminders set from a chat ("Remind you to …?"), soonest first, each with Done. Hidden when there are none. */
+function RemindersCard() {
+  const theme = useTheme();
+  const [items, setItems] = useState<Reminder[]>(() => listReminders());
+  const reload = useCallback(() => setItems(listReminders()), []);
+  // Done or Tomorrow on a notification changes the list while the app is in the background.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') reload(); });
+    return () => sub.remove();
+  }, [reload]);
+  if (!remindersSupported || !items.length) return null;
+  return (
+    <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
+      <List.Subheader>Reminders</List.Subheader>
+      {items.map((r) => (
+        <View key={r.id}>
+          <Divider />
+          <List.Item
+            title={r.text}
+            titleNumberOfLines={2}
+            description={r.due ? 'Due now' : whenLabel(r.at)}
+            left={(p) => <List.Icon {...p} icon={r.due ? 'bell-ring-outline' : 'bell-outline'} />}
+            right={() => (
+              <IconButton
+                icon="check" accessibilityLabel={`Done: ${r.text}`}
+                onPress={() => { cancelReminder(r.id).catch(() => undefined).finally(reload); }}
+              />
+            )}
+          />
+        </View>
+      ))}
+    </Surface>
+  );
+}
+
 export function NotesView({ inBar }: { inBar?: boolean }) {
   const theme = useTheme();
   const { notes } = useStore();
@@ -88,6 +124,7 @@ export function NotesView({ inBar }: { inBar?: boolean }) {
         </View>
         <Button mode="contained" icon="plus" onPress={() => setEditing({})}>New note</Button>
       </View>
+      <RemindersCard />
       <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
         {notes.length === 0 ? (
           <Text variant="bodyMedium" style={[styles.empty, { color: theme.colors.onSurfaceVariant }]}>

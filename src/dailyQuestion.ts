@@ -14,6 +14,7 @@ export interface NotificationAnswer {
 
 interface NativeQuestion {
   configure(on: boolean, hour: number, minute: number, questions: string[]): Promise<void>;
+  askNow(): Promise<boolean>;
   takeAnswers(): NotificationAnswer[];
   takeAsked(): string[];
   takeShown(): string | null;
@@ -31,6 +32,11 @@ export const questionSupported = native != null;
 /** Turns it on or off at `hour`:`minute` with the next questions to ask; also puts back an alarm Android dropped. */
 export async function configureQuestions(on: boolean, hour: number, minute: number, questions: string[]): Promise<void> {
   if (native) await native.configure(on, hour, minute, questions);
+}
+
+/** Shows the next question now, to see what it's like; the daily one still comes. False if it can't. */
+export async function askNow(): Promise<boolean> {
+  return native ? native.askNow() : false;
 }
 
 /** Answers given in the notification since the app last looked (and forgets them on the phone's side). */
