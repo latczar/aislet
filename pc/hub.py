@@ -120,6 +120,8 @@ TYPES = {
 lock = threading.Lock()
 ollama_lock = threading.Lock()
 ollama_launched = 0.0  # when the hub last started Ollama
+ollama_process: subprocess.Popen | None = None  # the Ollama server the hub started, until the app takes over
+OLLAMA_WATCH = 20  # seconds between checks for Ollama's own app while the hub's server runs
 failures: dict[str, list[float]] = {}  # device address -> times of wrong attempts (never this computer's own)
 seen_nonces: dict[str, float] = {}  # a phone request's nonce -> when it can be forgotten
 _link_keys: dict[tuple[str, str], link.Keys] = {}  # (code, salt) -> keys, so PBKDF2 runs once per code
@@ -408,7 +410,7 @@ def ollama_app_running() -> bool:
 def start_ollama() -> bool:
     """Start Ollama when it isn't running. True while it's starting; False if it isn't installed.
     Starts it at most once every OLLAMA_GRACE seconds, however often it's asked."""
-    global ollama_launched
+    global ollama_launched, ollama_process
     with ollama_lock:
         if time.time() - ollama_launched < OLLAMA_GRACE:
             return True
@@ -418,7 +420,7 @@ def start_ollama() -> bool:
         if not command:
             return False
         try:
-            subprocess.Popen(  # a fixed program with no input from requests
+            ollama_process = subprocess.Popen(  # a fixed program with no input from requests
                 command, cwd=str(Path(command[0]).parent), close_fds=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
@@ -429,7 +431,47 @@ def start_ollama() -> bool:
             return False
         ollama_launched = time.time()
         log("Ollama wasn't running, so the hub started it")
+        threading.Thread(target=watch_for_ollama_app, args=(ollama_process,), name="ollama-watch",
+                         daemon=True).start()
         return True
+
+
+def hand_over_to_ollama_app() -> bool:
+    """Stop the Ollama server the hub started once Ollama's own app is running, so the app's server takes over.
+
+    The app can't start its server while the hub's holds the port: it retries every second, filling its log.
+    The hub's may also lack the GPU: on 9 Dec 2026 the hub started Ollama while the app was updating itself
+    after login, and that server ran the model on the CPU, about four times slower. True if it handed over."""
+    global ollama_process
+    with ollama_lock:
+        process = ollama_process
+        if process is None:
+            return False
+        if process.poll() is not None:  # the hub's server has stopped by itself
+            ollama_process = None
+            return False
+        if not ollama_app_running():
+            return False
+        if WINDOWS:  # the whole tree: the server and the model runner it started
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        ollama_process = None
+    log("Ollama's own app is running now, so the hub stopped the Ollama it started; the app's takes over")
+    return True
+
+
+def watch_for_ollama_app(process: subprocess.Popen) -> None:
+    """While the hub's own Ollama server runs, hand it over as soon as Ollama's app appears."""
+    while process.poll() is None and ollama_process is process:
+        time.sleep(OLLAMA_WATCH)
+        if hand_over_to_ollama_app():
+            return
 
 
 def ollama_at_login(wait: float = 30) -> None:
