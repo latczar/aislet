@@ -2,14 +2,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import {
-  type ChatIndex, type LearntFact, MAX_TOKENS, MEMORY_LIMIT, type PastRecall, SAME_THING, type TidyChange,
-  chunkText, cleanFact, compressBatches, compressMessages, conversationLearnMessages, indexChat, interviewPrompt, keywordScore, learnMessages, moreMemories, parseCompress, parseFacts, parseTidy, stopsQuestions,
+  type ChatIndex, type LearntFact, type PhoneMessage, MAX_TOKENS, MEMORY_LIMIT, type PastRecall, SAME_THING, type TidyChange,
+  asDraft, chunkText, cleanFact, fitMessages, compressBatches, compressMessages, conversationLearnMessages, indexChat, interviewPrompt, isGreeting, keywordScore, learnMessages, moreMemories, parseCompress, parseFacts, parseTidy, stopsQuestions,
   pastFacts, recallsPast, relevantMemories, searchPast, similarity, stripThinking, systemPrompt, tidyGroups, tidyMessages, titleFrom, turnContext, withoutClosingQuestion, worthLearning,
 } from './brain';
 import { type NotificationAnswer, configureQuestions, questionSupported, takeAnswers, takeAsked } from './dailyQuestion';
 import { actionsFor, actionsSupported, cardOnlyMessages, eventsOnDayAsked, missingCard, withCard } from './deviceActions';
 import { nextQuestions, parseTime, questionId } from './questions';
 import { type WebHit, needsWeb, searchWeb, webQuery } from './webSearch';
+import { messagesSupported, readMessages } from './messages';
 import { engine as localEngine } from './engine';
 import { createOllamaEngine } from './engine/ollama';
 import type { Engine, EngineStatus } from './engine/types';
@@ -54,6 +55,7 @@ type MemoryIndex = Record<string, { fact: string; vec: number[] }>;
 export interface Attachments {
   images: string[];                       // base64 JPEG
   files: { name: string; text: string }[]; // text already read from the file
+  texts?: Message['texts'];                // messages on the phone to read for this one
 }
 
 export interface HubState {
@@ -90,6 +92,8 @@ interface Store {
   memories: Memory[];
   addMemory(fact: string, category?: MemoryCategory): Promise<boolean>;
   removeMemory(id: string): Promise<void>;
+  /** Change a fact's wording. False if it's left empty or another current fact already says it. */
+  editMemory(id: string, fact: string): Promise<boolean>;
   /** Ask the model for duplicates, contradictions and overlaps to tidy. Nothing changes until applyTidy. */
   proposeTidy(): Promise<TidyChange[]>;
   /** Ask the model to merge related facts into fewer, shorter ones. Nothing changes until applyTidy. */
@@ -109,6 +113,8 @@ interface Store {
   /** Archive or bring back one chat, several, or all of them (handy before a demo). */
   archiveChats(ids: string[] | 'all', archived: boolean): Promise<void>;
   clearChats(): Promise<void>;
+  /** The searchable text of your chats (not the archived ones), for the chat list's search. */
+  searchIndex(): Promise<ChatIndex>;
   busy: boolean;
   error: string | null;
   clearError(): void;
@@ -120,6 +126,8 @@ interface Store {
   setLibraryChoice(book: string, choice: 'always' | 'never' | null): Promise<void>;
   send(text: string, attachments?: Attachments, web?: boolean): Promise<void>;
   regenerate(): Promise<void>;
+  /** Ask the last message again with new wording: it and its reply are replaced. */
+  resend(text: string): Promise<void>;
   startInterview(): Promise<void>; // a "get to know me" chat
   askQuestion(question: string): void; // a "get to know me" chat that starts with the question a day they tapped
   setDailyQuestion(on: boolean, time?: string): Promise<void>; // Android: the question a day, and when it asks
@@ -160,17 +168,18 @@ export function useStore(): Store {
 }
 
 function withAttachments(text: string, a?: Attachments): Message {
-  if (!a || (!a.images.length && !a.files.length)) return { role: 'user', content: text };
+  if (!a || (!a.images.length && !a.files.length && !a.texts)) return { role: 'user', content: text };
   const fileText = a.files
     .map((f) => `\n\n--- Attached file: ${f.name} ---\n${f.text.slice(0, 15000)}${f.text.length > 15000 ? '\n[…the rest of the file was cut to fit]' : ''}`)
     .join('');
-  const asked = text || (a.images.length ? 'What can you tell me about this?' : 'Summarise this for me.');
+  const asked = text || (a.images.length ? 'What can you tell me about this?' : a.files.length ? 'Summarise this for me.' : 'Summarise these messages for me.');
   return {
     role: 'user',
     content: asked + fileText,
     display: text,
     images: a.images.length ? a.images : undefined,
     files: a.files.length ? a.files.map((f) => ({ name: f.name })) : undefined,
+    texts: a.texts,
   };
 }
 
@@ -684,6 +693,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     await saveMemories(memRef.current.filter((m) => m.id !== id));
   }, [saveMemories, markDeleted]);
 
+  /**
+   * Reword a fact. Sync keeps the laptop's copy of a fact it already has, so an edit is the old fact deleted and a
+   * new one in its place (same date, section and position), as when a newer fact replaces an older one.
+   */
+  const editMemory = useCallback(async (id: string, raw: string) => {
+    const fact = cleanFact(raw);
+    const old = memRef.current.find((m) => m.id === id);
+    if (!old || !fact) return false;
+    if (fact === old.fact) return true;
+    if (memRef.current.some((m) => m.id !== id && !m.until === !old.until && m.fact.toLowerCase() === fact.toLowerCase())) return false;
+    await markDeleted([id]);
+    await saveMemories(memRef.current.map((m) => (m.id === id ? { ...m, id: newId(), fact } : m)));
+    return true;
+  }, [saveMemories, markDeleted]);
+
   /** Meaning vectors for the facts, worked out once each and kept on this device. */
   const memoryVectors = useCallback(async (): Promise<Record<string, number[]>> => {
     const all = memRef.current;
@@ -1061,12 +1085,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const facts = rest.length && queryVec ? await memoryVectors().catch(() => ({})) : null;
       const extra = base.mode === 'interview' ? rest.filter((m) => fresh.has(m.id))
         : moreMemories(rest, query, fresh, queryVec && facts ? { query: queryVec, facts } : undefined);
-      const actions = actionsSupported && actionsFor(userMsg.display ?? userMsg.content, recentAsks);
+      // Messages from the phone they asked to have read (Settings → Messages): read now, and kept only with this
+      // message's additions, so they're never saved with the chat or synced. What other people wrote must not set
+      // anything off, so such a message gets no alarm or event format and no web search of its own.
+      let texts: { label: string; items: PhoneMessage[]; left: number } | null = null;
+      if (userMsg.texts && messagesSupported) {
+        const t = userMsg.texts;
+        const got = await readMessages(t.app, t.name, t.since).catch(() => []);
+        texts = { label: t.label, ...fitMessages(got, active.where === 'phone' ? 5000 : 12000) };
+      }
+      const actions = !userMsg.texts && actionsSupported && actionsFor(userMsg.display ?? userMsg.content, recentAsks);
       // Search the web: when asked with the globe, or when the question needs current information. Not in a
       // get-to-know-me chat, and not by itself for a message about an attached photo or file.
       let web: { query: string; hits: WebHit[] } | null = null;
       if (s.webSearch && base.mode !== 'interview' && asked
-        && (userMsg.web || (!userMsg.images?.length && !userMsg.files?.length && needsWeb(asked)))) {
+        && (userMsg.web || (!userMsg.images?.length && !userMsg.files?.length && !userMsg.texts && needsWeb(asked)))) {
         const query = webQuery(asked);
         setReplyNote({ query, ok: true });
         const hits = await searchWeb(query).catch(() => []);
@@ -1082,7 +1115,7 @@ ${interviewPrompt(s.name)}` : prompt };
       // What the app found for this message (a look back, notes, libraries, the web, facts, how to set alarms) goes
       // with it, never in the chat that's saved. It's kept with the message while the chat stays open, so later
       // prompts begin exactly as this one did and only what's new is read.
-      const added = turnContext(s.name, { past, notes: hits, library, web, actions, memories: extra, stopQuestions: stopping });
+      const added = turnContext(s.name, { past, notes: hits, library, web, actions, memories: extra, stopQuestions: stopping, messages: texts });
       const at = base.messages.length;
       for (const k of [...ps.added.keys()]) if (k >= at) ps.added.delete(k); // answered again: those messages are gone
       if (added) ps.added.set(at, { for: userMsg.content, text: added });
@@ -1133,6 +1166,8 @@ ${interviewPrompt(s.name)}` : prompt };
 
     answer = stripThinking(answer).trim();
     if (stopping && answer) answer = withoutClosingQuestion(answer);
+    // An email or message they asked for, written without its draft block, still gets its card and Copy.
+    if (answer && base.mode !== 'interview') answer = asDraft(userMsg.display ?? userMsg.content, answer);
     const finalChat: Chat = {
       ...base,
       pinned: chatsRef.current.find((c) => c.id === base.id)?.pinned, // pinned or unpinned while it answered
@@ -1164,11 +1199,13 @@ ${interviewPrompt(s.name)}` : prompt };
     const before = base.messages[base.messages.length - 1];
     const reactingTo = before?.role === 'assistant' ? before.content : '';
     // "Already known" lists only the related facts, so learning stays quick with a long memory.
-    if (base.mode === 'interview' || worthLearning(text)) {
+    // Nothing is learnt from a chat that read messages: what other people wrote isn't a fact about them.
+    const readTexts = finalChat.messages.some((m) => m.texts);
+    if (!readTexts && (base.mode === 'interview' || worthLearning(text))) {
       const known = relevantMemories(memRef.current, text, active.where === 'phone' ? 15 : 40); // fewer to read on a phone
       jobs.push({ messages: learnMessages(name, known, text, reactingTo), known });
     }
-    if (userTurns > 0 && userTurns % 6 === 0) {
+    if (!readTexts && userTurns > 0 && userTurns % 6 === 0) {
       const said = recent.filter((m) => m.role === 'user').map((m) => m.display ?? m.content).join('\n');
       const known = relevantMemories(memRef.current, said, active.where === 'phone' ? 15 : 40);
       jobs.push({ messages: conversationLearnMessages(name, known, recent), known });
@@ -1223,11 +1260,15 @@ ${interviewPrompt(s.name)}` : prompt };
 
   const send = useCallback(async (text: string, attachments?: Attachments, web?: boolean) => {
     const t = text.trim();
-    const hasAttachments = !!attachments && (attachments.images.length > 0 || attachments.files.length > 0);
+    const hasAttachments = !!attachments && (attachments.images.length > 0 || attachments.files.length > 0 || !!attachments.texts);
     if (busyRef.current || (!t && !hasAttachments)) return;
     const now = Date.now();
     const title = titleFrom(t || attachments?.files[0]?.name || 'Photo');
-    const base = chatRef.current ?? { id: newId(), title, created: now, updated: now, messages: [] };
+    const open = chatRef.current;
+    // A chat that opened with just "hi" is named after the next thing they say.
+    const said = open?.messages.filter((m) => m.role === 'user') ?? [];
+    const rename = !!open && !open.mode && !!t && said.length === 1 && isGreeting(said[0].display ?? said[0].content);
+    const base = open ? (rename ? { ...open, title } : open) : { id: newId(), title, created: now, updated: now, messages: [] };
     const message = withAttachments(t, attachments);
     await run(base, web ? { ...message, web: true } : message);
   }, [run]);
@@ -1244,6 +1285,28 @@ ${interviewPrompt(s.name)}` : prompt };
     });
     dismissFound(lastUser + 1);
     await run({ ...c, messages: c.messages.slice(0, lastUser) }, c.messages[lastUser]);
+  }, [run, dismissFound]);
+
+  const resend = useCallback(async (text: string) => {
+    const c = chatRef.current;
+    const t = text.trim();
+    if (busyRef.current || !c || !t) return;
+    const lastUser = c.messages.map((m) => m.role).lastIndexOf('user');
+    if (lastUser < 0) return;
+    const old = c.messages[lastUser];
+    const shown = old.display ?? old.content;
+    // An attached file's text follows what they typed, so only the typed part changes; photos and files stay.
+    const rest = old.display !== undefined && old.content.startsWith(shown) ? old.content.slice(shown.length) : '';
+    const message: Message = old.display !== undefined && shown ? { ...old, content: t + rest, display: t } : { ...old, content: t };
+    setNoted((n) => {
+      const copy = { ...n };
+      delete copy[lastUser + 1];
+      return copy;
+    });
+    dismissFound(lastUser + 1);
+    // The first message names the chat, so the name follows its new wording.
+    const first = c.messages.findIndex((m) => m.role === 'user') === lastUser && !c.mode;
+    await run({ ...c, title: first ? titleFrom(t) : c.title, messages: c.messages.slice(0, lastUser) }, message);
   }, [run, dismissFound]);
 
   const startInterview = useCallback(async () => {
@@ -1399,10 +1462,10 @@ ${interviewPrompt(s.name)}` : prompt };
   }, [restore]);
 
   const value: Store = {
-    loaded, startView, settings, updateSettings, status, refreshStatus, engine, hub, syncNow, memories, addMemory, removeMemory, proposeTidy, proposeCompress, applyTidy, undoTidy,
-    notes, saveNote, deleteNote, chats, chat, openChat, newChat, deleteChat, pinChat, archiveChats, clearChats, busy, error, clearError, noted,
+    loaded, startView, settings, updateSettings, status, refreshStatus, engine, hub, syncNow, memories, addMemory, removeMemory, editMemory, proposeTidy, proposeCompress, applyTidy, undoTidy,
+    notes, saveNote, deleteNote, chats, chat, openChat, newChat, deleteChat, pinChat, archiveChats, clearChats, searchIndex: chatIndex, busy, error, clearError, noted,
     undoLearnt, found, answerFromLibrary, dismissFound, setLibraryChoice,
-    send, regenerate, startInterview, askQuestion, setDailyQuestion, stop, exportData, importData, snapshot, restore,
+    send, regenerate, resend, startInterview, askQuestion, setDailyQuestion, stop, exportData, importData, snapshot, restore,
     libraries, refreshLibraries, allowLibraries, moveLibraries, removeLibrary, openLibraryFolder: fileLibrary?.openFolder ?? null,
   };
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

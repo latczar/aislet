@@ -89,6 +89,7 @@ function RemindersCard() {
         <View key={r.id}>
           <Divider />
           <List.Item
+            style={styles.tight}
             title={r.text}
             titleNumberOfLines={2}
             description={r.due ? 'Due now' : whenLabel(r.at)}
@@ -135,6 +136,7 @@ export function NotesView({ inBar }: { inBar?: boolean }) {
             <View key={n.id}>
               {i > 0 && <Divider />}
               <List.Item
+                style={styles.tight}
                 title={n.title}
                 description={`${formatWhen(n.updated)} · ${n.text.replace(/\s+/g, ' ').slice(0, 80)}`}
                 descriptionNumberOfLines={1}
@@ -150,10 +152,11 @@ export function NotesView({ inBar }: { inBar?: boolean }) {
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 20, gap: 14, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  page: { padding: 16, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
   h1: { fontFamily: FONT.semibold },
-  card: { borderRadius: 18, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
+  card: { borderRadius: 16, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
+  tight: { paddingVertical: 4 }, // half Paper's own row padding, like Row in rows.tsx
   body: { minHeight: 240 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   flex: { flex: 1 },

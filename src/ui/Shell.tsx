@@ -224,11 +224,18 @@ export function Shell() {
                 );
               })}
             </View>
-            <Button mode="contained" icon="plus" onPress={() => { startChat(); setChatsOpen(false); }} disabled={busy} style={styles.newChat} contentStyle={styles.newChatInner}>
-              New chat
-            </Button>
             <View style={styles.flex}>
-              <ChatList onPicked={() => { setView('chat'); setChatsOpen(false); }} />
+              <ChatList
+                onPicked={() => { setView('chat'); setChatsOpen(false); }}
+                action={(
+                  <IconButton
+                    mode="contained" icon="plus" size={22} accessibilityLabel="New chat" disabled={busy}
+                    containerColor={theme.colors.primary} iconColor={theme.colors.onPrimary}
+                    style={styles.newChatSmall}
+                    onPress={() => { startChat(); setChatsOpen(false); }}
+                  />
+                )}
+              />
             </View>
           </View>
           <Pressable style={styles.scrim} onPress={() => setChatsOpen(false)} accessibilityLabel="Close menu" />
@@ -247,13 +254,14 @@ const styles = StyleSheet.create({
   brandText: { fontFamily: FONT.semibold },
   newChat: { marginHorizontal: 16, marginBottom: 10, borderRadius: 14 },
   newChatInner: { height: 44, justifyContent: 'flex-start' },
+  newChatSmall: { margin: 0, width: 40, height: 40, borderRadius: 12 },
   nav: { paddingVertical: 8 },
   sheetRow: { flex: 1, flexDirection: 'row' },
   sheet: { width: '84%', maxWidth: 360 },
-  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 14 },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 10 },
   pageBar: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 60, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
-  tiles: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 12 },
-  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 10, paddingHorizontal: 2, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  tiles: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 10 },
+  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 8, paddingHorizontal: 2, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
   tileText: { fontFamily: FONT.medium },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
 });

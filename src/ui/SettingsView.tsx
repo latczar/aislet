@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import {
-  Avatar, Button, Chip, Divider, IconButton, List, Menu, ProgressBar, RadioButton, SegmentedButtons, Snackbar, Surface, Switch, Text, useTheme,
+  Avatar, Button, Chip, Divider, Icon, IconButton, List, Menu, ProgressBar, RadioButton, SegmentedButtons, Snackbar, Surface, Switch, Text, TouchableRipple, useTheme,
 } from 'react-native-paper';
 import { PageTitle } from './PageTitle';
 import { type BackupStatus, backUp, backupStatus, backupSupported, openBackup, pickBackupFile, setUpBackups, turnOffBackups } from '../backup';
@@ -28,15 +28,48 @@ import { SHORTCUTS } from './shortcuts';
 import { FONT, STATUS_COLOURS } from './theme';
 import { offlineLanguages, voiceSupported } from './voice';
 import { addWidget, widgetSupported } from '../widget';
+import { messagesSupported } from '../messages';
+import { MESSAGES_FOOTER, MessagesSettings } from './MessagesSettings';
 import { questionSupported } from '../dailyQuestion';
 import { QuestionRows } from './QuestionRows';
 
-function Section({ title, children, footer }: { title: string; children: React.ReactNode; footer?: string }) {
+/**
+ * One group of settings. A group that can be closed (`onToggle`) shows as a single row saying what's inside until it
+ * is opened, so the page opens short and you open the group you came for.
+ */
+function Section({ title, children, footer, icon, summary, open = true, onToggle }: {
+  title: string; children: React.ReactNode; footer?: string;
+  icon?: string; summary?: string; open?: boolean; onToggle?: () => void;
+}) {
   const theme = useTheme();
+  const card = [styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }];
+  if (!open) {
+    return (
+      <Surface style={card} elevation={0}>
+        <Row
+          title={title}
+          description={summary}
+          descriptionNumberOfLines={1}
+          left={(p) => <List.Icon {...p} icon={icon ?? 'cog-outline'} />}
+          right={(p) => <List.Icon {...p} icon="chevron-down" />}
+          onPress={onToggle}
+        />
+      </Surface>
+    );
+  }
   return (
     <View style={styles.section}>
-      <Text variant="labelLarge" style={[styles.sectionTitle, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
-      <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
+      {onToggle ? (
+        <TouchableRipple onPress={onToggle} borderless style={styles.sectionHead} accessibilityRole="button" accessibilityState={{ expanded: true }}>
+          <View style={styles.sectionHeadInner}>
+            <Text variant="labelLarge" style={[styles.flex, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
+            <Icon source="chevron-up" size={20} color={theme.colors.onSurfaceVariant} />
+          </View>
+        </TouchableRipple>
+      ) : (
+        <Text variant="labelLarge" style={[styles.sectionTitle, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
+      )}
+      <Surface style={card} elevation={0}>
         {children}
       </Surface>
       {footer && <Text variant="bodySmall" style={[styles.footer, { color: theme.colors.onSurfaceVariant }]}>{footer}</Text>}
@@ -900,7 +933,25 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
   const theme = useTheme();
   const { settings, updateSettings, status, refreshStatus, exportData, importData, clearChats, archiveChats, chats, memories, notes, hub, libraries } = useStore();
   const [allModels, setAllModels] = useState(false);
-  const [more, setMore] = useState(false); // everyday settings first; the rest behind "More settings"
+  // Most groups start closed, so the page opens short: tap one to open it, or open them all at once.
+  const [all, setAll] = useState(false);
+  const [opened, setOpened] = useState<string[]>([]);
+  const group = (title: string) => ({
+    title,
+    open: all || opened.includes(title),
+    // With every group open the page is one long list, as it always was: there the headings don't close.
+    onToggle: all ? undefined : () => {
+      // Closing a group takes its text boxes away without their noticing: save what was typed in them first.
+      if (name.trim() !== settings.name || instructions.trim() !== settings.instructions) {
+        updateSettings({ name: name.trim(), instructions: instructions.trim() });
+      }
+      setOpened((o) => (o.includes(title) ? o.filter((t) => t !== title) : [...o, title]));
+    },
+  });
+  const aiMore = all || opened.includes('AI'); // the models and the add-ons, in the AI group
+  const chosenModel = engine.models?.chatModels().find((m) => m.id === settings.modelId);
+  // The phone's own model shows on the short page only while it still has to be downloaded.
+  const showModels = aiMore || !chosenModel?.downloaded;
   const [name, setName] = useState(settings.name);
   const [instructions, setInstructions] = useState(settings.instructions);
   // Leaving Settings (Back, or the menu) while typing doesn't blur the box, so save what was typed on the way out.
@@ -924,8 +975,14 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
     <View style={styles.flex}>
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
         <PageTitle inBar={inBar}>Settings</PageTitle>
+        <Button
+          mode="text" compact icon={all ? 'unfold-less-horizontal' : 'unfold-more-horizontal'} style={styles.openAll}
+          onPress={() => { setAll((a) => !a); setOpened([]); }}
+        >
+          {all ? 'Close all sections' : 'Open all sections'}
+        </Button>
 
-        <Section title="You">
+        <Section {...group('You')} icon="account-outline" summary={name.trim() || 'Add your name'}>
           <View style={styles.profile}>
             <Avatar.Text size={48} label={initials} style={{ backgroundColor: theme.colors.primaryContainer }} color={theme.colors.onPrimaryContainer} />
             <Field
@@ -955,14 +1012,18 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           <Divider />
           <Row
             title="Search the web"
-            description={settings.webSearch
-              ? 'For questions that need current information, or when you tap the globe. Only the search words go to DuckDuckGo.'
-              : 'Off: answers come from the AI, your notes and your libraries only.'}
+            description={!settings.webSearch
+              ? 'Off: answers come from the AI, your notes and your libraries only.'
+              : aiMore
+                ? 'For questions that need current information, or when you tap the globe. Only the search words go to DuckDuckGo.'
+                : 'On. Only the search words go to DuckDuckGo.'}
             left={(p) => <List.Icon {...p} icon="web" />}
             right={(p) => <Switch style={p.style} value={settings.webSearch} onValueChange={(v) => updateSettings({ webSearch: v })} />}
           />
           {engine.models && (
             <>
+              {showModels && (
+              <>
               <Divider />
               <RadioButton.Group value={settings.modelId} onValueChange={(id) => updateSettings({ modelId: id })}>
                 {/* The model that suits this phone (listed first) and any you have; the rest wait behind "Other models".
@@ -978,7 +1039,9 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
                     />
                   ))}
               </RadioButton.Group>
-              {more && !allModels && shownModels(engine.models, settings.modelId, true).length > shownModels(engine.models, settings.modelId, false).length && (
+              </>
+              )}
+              {aiMore && !allModels && shownModels(engine.models, settings.modelId, true).length > shownModels(engine.models, settings.modelId, false).length && (
                 <>
                   <Divider />
                   <Row
@@ -990,19 +1053,36 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
                   />
                 </>
               )}
-              {more && (
+              {aiMore ? (
                 <>
                   <Divider />
                   <ModelRow model={engine.models.searchModel()} onChanged={changed} />
                   <Divider />
                   <ModelRow model={engine.models.visionModel()} onChanged={changed} icon="image-search-outline" />
                 </>
+              ) : (
+                <>
+                  <Divider />
+                  <Row
+                    title="Models and add-ons"
+                    description={[showModels ? 'Other models' : chosenModel?.name, 'notes search', 'photo understanding'].filter(Boolean).join(' · ')}
+                    descriptionNumberOfLines={1}
+                    left={(p) => <List.Icon {...p} icon="puzzle-outline" />}
+                    right={(p) => <List.Icon {...p} icon="chevron-down" />}
+                    onPress={() => setOpened((o) => [...o, 'AI'])}
+                  />
+                </>
               )}
             </>
           )}
         </Section>
 
-        <Section title="How it answers" footer={more ? 'Instructions apply to every chat, on top of what it remembers about you.' : undefined}>
+        <Section
+          {...group('How it answers')}
+          icon="message-text-outline"
+          summary={`${({ short: 'Short', balanced: 'Balanced', detailed: 'Detailed' } as const)[settings.length]} answers${settings.instructions ? ', with your own instructions' : ''}`}
+          footer="Instructions apply to every chat, on top of what it remembers about you."
+        >
           <View style={styles.pad}>
             <Text variant="labelLarge" style={styles.label}>Answer length</Text>
             <SegmentedButtons
@@ -1014,7 +1094,6 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
                 { value: 'detailed', label: 'Detailed' },
               ]}
             />
-            {more && (
             <Field
               mode="outlined"
               label="Custom instructions"
@@ -1025,12 +1104,16 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
               multiline
               style={styles.instructions}
             />
-            )}
           </View>
         </Section>
 
         <Section
-          title="Home"
+          {...group('Home')}
+          icon={Platform.OS === 'web' ? 'cellphone-link' : 'laptop'}
+          summary={Platform.OS === 'web'
+            ? 'Pair your phone with this laptop'
+            : hub.connected ? 'Connected to your laptop'
+              : settings.hubUrl && settings.hubKey ? 'Paired, but your laptop is out of reach' : 'Sync with your laptop on home Wi-Fi'}
           footer={Platform.OS === 'web'
             ? 'Your phone syncs chats, memory and notes with this laptop over home Wi-Fi, and can use its bigger AI.'
             : 'At home, chats, memory and notes sync with your laptop, and the phone can use its bigger AI. Photos stay on the phone.'}
@@ -1039,12 +1122,22 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
         </Section>
 
         {libraries.supported && (
-          <Section title="Libraries" footer="When a library is used, the answer says which file or article it came from. Aislet only reads your own files: it never changes, moves or deletes them.">
+          <Section
+            {...group('Libraries')}
+            icon="bookshelf"
+            summary={libraries.books.length
+              ? `${libraries.books.length} ${libraries.books.length === 1 ? 'file' : 'files'} to answer from`
+              : 'Your own files and offline articles'}
+            footer="When a library is used, the answer says which file or article it came from. Aislet only reads your own files: it never changes, moves or deletes them.">
             <Libraries onToast={setToast} />
           </Section>
         )}
 
-        <Section title="Appearance">
+        <Section
+          {...group('Appearance')}
+          icon="palette-outline"
+          summary={({ light: 'Light', dark: 'Dark', system: Platform.OS === 'web' ? 'Match system' : 'Match phone' } as const)[settings.appearance]}
+        >
           <View style={styles.pad}>
             <SegmentedButtons
               value={settings.appearance}
@@ -1056,7 +1149,7 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
               ]}
             />
           </View>
-          {more && Platform.OS !== 'web' && (
+          {Platform.OS !== 'web' && (
             <>
               <Divider />
               <Row
@@ -1069,21 +1162,8 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           )}
         </Section>
 
-        <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
-          <Row
-            title={more ? 'Fewer settings' : 'More settings'}
-            description={more ? undefined : Platform.OS === 'web'
-              ? 'Your own instructions, speed, keyboard shortcuts, export and privacy'
-              : 'Your own instructions, voice, speed and heat, backups, privacy and other models'}
-            left={(p) => <List.Icon {...p} icon="tune-variant" />}
-            right={(p) => <List.Icon {...p} icon={more ? 'chevron-up' : 'chevron-down'} />}
-            onPress={() => setMore((m) => !m)}
-          />
-        </Surface>
-
-        {more && (
-          <>
-            <Section title="Memory">
+        <>
+            <Section {...group('Memory')} icon="brain" summary={settings.learn ? 'Learning from your chats' : 'Not learning from your chats'}>
               <Row
                 title="Learn from my chats"
                 description="Saves lasting facts and preferences as you talk"
@@ -1107,7 +1187,9 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
 
           {voiceSupported && (
             <Section
-              title="Voice"
+              {...group('Voice')}
+              icon="microphone-outline"
+              summary="The language you talk in"
               footer="Talking uses your phone's offline speech recognition, so it works without the internet. To add a language, download its offline pack in the phone's voice input settings."
             >
               <VoiceLanguage />
@@ -1115,13 +1197,21 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           )}
 
           {widgetSupported && (
-            <Section title="Widget">
+            <Section {...group('Widget')} icon="widgets-outline" summary="Put Aislet on your home screen">
               <WidgetRow onToast={setToast} />
             </Section>
           )}
 
+          {messagesSupported && (
+            <Section {...group('Messages')} icon="message-processing-outline" summary="Let Aislet read the chat messages you ask about" footer={MESSAGES_FOOTER}>
+              <MessagesSettings onToast={setToast} />
+            </Section>
+          )}
+
           <Section
-            title="Speed and heat"
+            {...group('Speed and heat')}
+            icon="speedometer"
+            summary={({ cool: 'Cool', balanced: 'Balanced', max: 'Max' } as const)[settings.performance]}
             footer={[
               settings.performance === 'cool'
                 ? 'Cool: slower replies, least heat and battery. The model loads only when you send.'
@@ -1146,7 +1236,7 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           </Section>
 
           {Platform.OS === 'web' && (
-            <Section title="Keyboard shortcuts">
+            <Section {...group('Keyboard shortcuts')} icon="keyboard-outline" summary="Keys for the things you do most">
               {SHORTCUTS.map((s, i) => (
                 <View key={s.label}>
                   {i > 0 && <Divider />}
@@ -1160,7 +1250,9 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           )}
 
           <Section
-            title="Your data"
+            {...group('Your data')}
+            icon="database-outline"
+            summary={`${backupSupported ? 'Backups, export' : 'Export'}, import and deleting chats`}
             footer={backupSupported
               ? 'Backups and exports hold your memory and notes; chats stay where they are. Export makes a plain file to bring them to your other device.'
               : 'Export makes a file with your memory and notes. Import it on your other device to bring them over. Chats stay where they are.'}
@@ -1220,7 +1312,9 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           </Section>
 
           <Section
-            title="Privacy"
+            {...group('Privacy')}
+            icon="shield-lock-outline"
+            summary="What stays on your device"
             footer={Platform.OS === 'web'
               ? 'Try it with this computer offline: everything except downloads still works.'
               : 'Try it with Wi-Fi and mobile data off: everything except downloads still works.'}
@@ -1229,7 +1323,7 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
           </Section>
 
           {engine.models && (
-            <Section title="Advanced">
+            <Section {...group('Advanced')} icon="tune-variant" summary="What the AI runs on">
               {(
                 <>
                   <View style={styles.pad}>
@@ -1258,8 +1352,7 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
             </Section>
           )}
 
-          </>
-        )}
+        </>
 
         <Text variant="bodySmall" style={[styles.about, { color: theme.colors.onSurfaceVariant }]}>
           {engine.where === 'laptop'
@@ -1282,14 +1375,17 @@ export function SettingsView({ inBar }: { inBar?: boolean }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  page: { padding: 20, paddingBottom: 32, gap: 6, width: '100%', maxWidth: 720, alignSelf: 'center' },
+  page: { padding: 16, paddingBottom: 28, gap: 4, width: '100%', maxWidth: 720, alignSelf: 'center' },
   h1: { fontFamily: FONT.semibold, marginBottom: 8 },
-  section: { gap: 8, marginTop: 10 },
+  section: { gap: 6, marginTop: 8 },
   sectionTitle: { paddingHorizontal: 4 },
-  card: { borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  sectionHead: { borderRadius: 8 },
+  sectionHeadInner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingVertical: 4 },
+  openAll: { alignSelf: 'flex-end', marginBottom: -4 },
+  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   footer: { paddingHorizontal: 4, lineHeight: 18 },
-  profile: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
-  pad: { padding: 16, gap: 12 },
+  profile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
+  pad: { padding: 14, gap: 10 },
   label: {},
   instructions: { minHeight: 96 },
   iconAction: { margin: 0 },

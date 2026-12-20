@@ -46,6 +46,6 @@ export function buildMessages(c, memories = c.memories ?? MEMORIES) {
   const system = { role: 'system', content: c.mode === 'interview' ? `${prompt}\n\n${brain.interviewPrompt(settings.name)}` : prompt };
   // actions: 'auto' decides as the phone does (src/store.tsx), from this message and the two asks before it.
   const actions = c.actions === 'auto' ? actionsFor(c.ask, recentAsks) : c.actions;
-  const added = brain.turnContext(settings.name, { notes: c.notes, library: c.library, web, actions, memories: extra, stopQuestions: stopping });
+  const added = brain.turnContext(settings.name, { notes: c.notes, library: c.library, web, actions, memories: extra, stopQuestions: stopping, messages: c.texts });
   return [system, ...history.slice(-HISTORY), { role: 'user', content: added ? `${added}\n\n${c.ask}` : c.ask }];
 }

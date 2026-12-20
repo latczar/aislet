@@ -17,13 +17,15 @@ import { cameraSupported, pickDocument, pickPhoto, readBase64, readText } from '
 import { formatSize } from './confirm';
 import { cancelDownload, startDownload, useDownload } from './downloads';
 import { Markdown, drafts, linkSite, openLink } from './Markdown';
-import { FONT, STATUS_COLOURS } from './theme';
+import { FONT, MINE, STATUS_COLOURS } from './theme';
 import type { Incoming } from './share';
 import { registerFocus } from './shortcuts';
 import { useVoice, voiceSupported } from './voice';
 import { askForNotifications, openNotificationSettings } from '../dailyQuestion';
 import { cancelReminder, listReminders, remind, remindersSupported, whenLabel } from '../reminders';
 import { reminderTimes, todoFrom } from '../todos';
+import { messagesReady, messagesSupported } from '../messages';
+import { MessagesPicker } from './MessagesPicker';
 import { useBackCloses } from './back';
 
 const SUGGESTIONS = [
@@ -493,7 +495,9 @@ const AssistantMessage = React.memo(function AssistantMessage({
   );
 });
 
-const UserMessage = React.memo(function UserMessage({ message: m, onCopied }: { message: Message; onCopied: () => void }) {
+type UserProps = { message: Message; onCopied: () => void; onEdit?: (text: string) => void };
+
+const UserMessage = React.memo(function UserMessage({ message: m, onCopied, onEdit }: UserProps) {
   const theme = useTheme();
   const shown = m.display ?? m.content;
   return (
@@ -509,21 +513,42 @@ const UserMessage = React.memo(function UserMessage({ message: m, onCopied }: { 
           <Text variant="labelMedium" numberOfLines={1} style={styles.fileName}>{f.name}</Text>
         </View>
       ))}
+      {m.texts && (
+        <View style={[styles.fileChip, { backgroundColor: theme.colors.surfaceVariant }]}>
+          <Icon source="message-text-outline" size={16} color={theme.colors.onSurfaceVariant} />
+          <Text variant="labelMedium" numberOfLines={1} style={styles.fileName}>Messages: {m.texts.label}</Text>
+        </View>
+      )}
       {!!shown && (
         <Pressable
           onLongPress={async () => { await copy(shown); onCopied(); }}
-          style={[styles.userBubble, { backgroundColor: theme.colors.primaryContainer }]}
+          style={[styles.userBubble, { backgroundColor: MINE.fill }]}
         >
-          <Text variant="bodyLarge" style={{ color: theme.colors.onPrimaryContainer, lineHeight: 24 }}>{shown}</Text>
+          <Text variant="bodyLarge" style={{ color: MINE.text, lineHeight: 24 }}>{shown}</Text>
         </Pressable>
+      )}
+      {!!shown && onEdit && (
+        <IconButton
+          icon="pencil-outline" size={17} iconColor={theme.colors.onSurfaceVariant} style={styles.action}
+          accessibilityLabel="Edit and ask again" onPress={() => { tap(); onEdit(shown); }}
+        />
       )}
     </View>
   );
 });
 
+/** How many messages a long chat shows when it opens, and how many more each "Show earlier messages" adds. */
+const PAGE = 30;
+/** How long after a chat opens its height is still settling, as its messages are measured. */
+const SETTLE_MS = 1000;
+
 const NEEDS_LAPTOP = 'Reading PDFs needs your laptop. Connect it in Settings → Home, or attach a text file.';
 
-type ComposerProps = { ready: boolean; incoming?: Incoming | null; onIncomingTaken?: () => void; talkRequest?: number };
+type ComposerProps = {
+  ready: boolean; incoming?: Incoming | null; onIncomingTaken?: () => void; talkRequest?: number;
+  /** The last message, being reworded: Send replaces it and its reply. */
+  edit?: { text: string } | null; onEditDone?: () => void;
+};
 
 // Hands-free: listen → send what was heard → read the answer aloud → listen again. The microphone is never on
 // while an answer is being written or read aloud, and it all stops after a quiet moment, a tap on End, or
@@ -535,9 +560,9 @@ const HANDS_FREE_HINT: Record<HandsFree, string> = {
 };
 const HANDS_FREE_ICON: Record<HandsFree, string> = { off: 'waveform', listening: 'microphone', thinking: 'dots-horizontal', speaking: 'volume-high' };
 
-function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: ComposerProps) {
+function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0, edit, onEditDone }: ComposerProps) {
   const theme = useTheme();
-  const { busy, send, stop, hub, settings, status, chat, error } = useStore();
+  const { busy, send, resend, stop, hub, settings, status, chat, error } = useStore();
   const [text, setText] = useState('');
   const [height, setHeight] = useState(24);
   const [images, setImages] = useState<string[]>([]);
@@ -545,13 +570,19 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
   const [pdfs, setPdfs] = useState<{ name: string; base64: string }[]>([]); // shared PDFs waiting for the laptop
   const [web, setWeb] = useState(false); // the globe: search the web for the next message
   const [menu, setMenu] = useState(false);
+  // Messages on the phone to read for the next message (Settings → Messages), and the dialog that picks them.
+  const [texts, setTexts] = useState<Message['texts']>(undefined);
+  const [picking, setPicking] = useState(false);
+  const [canRead, setCanRead] = useState(false);
   // Paper places a menu by the window's full height, which on a phone puts its last item under Android's own
   // navigation bar. Open it just above the paperclip instead: measure the button, and anchor the menu that far up.
   const attachRef = useRef<React.ComponentRef<typeof View>>(null);
   const [attachAt, setAttachAt] = useState({ x: 0, y: 0 });
   const openAttach = () => {
     tap();
-    const height = (cameraSupported ? 3 : 2) * 48 + 16; // Paper's menu items are 48 high, plus padding
+    const readable = messagesReady();
+    setCanRead(readable);
+    const height = ((cameraSupported ? 3 : 2) + (messagesSupported ? 1 : 0)) * 48 + 16; // Paper's menu items are 48 high, plus padding
     // Let go of the message box first: with it still focused, the menu's own keyboard handling swallowed the tap.
     input.current?.blur();
     Keyboard.dismiss();
@@ -675,7 +706,7 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
     };
   }, []);
 
-  const hasAttachments = images.length > 0 || files.length > 0;
+  const hasAttachments = images.length > 0 || files.length > 0 || !!texts;
   const working = reading || pdfs.length > 0;
   const canSend = (!!text.trim() || hasAttachments) && ready && !working;
   // With nothing to send, the Send button's place offers hands-free instead.
@@ -722,6 +753,29 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
     })();
   }, [pdfs, hub.connected, settled]);
 
+  // Editing the last message: its words go in the box, and Send asks again in its place.
+  // When editing ends any other way (✕, or another chat opens), the box empties so the old words aren't sent as new.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (!edit) {
+      if (wasEditing.current) {
+        wasEditing.current = false;
+        setText('');
+        setHeight(24);
+      }
+      return;
+    }
+    wasEditing.current = true;
+    setText(edit.text);
+    setImages([]);
+    setFiles([]);
+    setTexts(undefined);
+    setPdfs([]);
+    setProblem(null);
+    input.current?.focus();
+  }, [edit]);
+  const cancelEdit = () => onEditDone?.();
+
   const submit = () => {
     if (!canSend || busy) return;
     if (voice.listening) voice.stop();
@@ -729,10 +783,16 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
     const t = text.trim();
     setText('');
     setHeight(24);
-    send(t, { images, files }, web && settings.webSearch);
+    if (edit) {
+      resend(t);
+      onEditDone?.();
+      return;
+    }
+    send(t, { images, files, texts }, web && settings.webSearch);
     setWeb(false);
     setImages([]);
     setFiles([]);
+    setTexts(undefined);
   };
 
   const addPhoto = async (camera: boolean) => {
@@ -782,6 +842,15 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
         </Text>
       )}
       <Surface style={[styles.composerBox, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={1}>
+        {!!edit && (
+          <View style={styles.editing}>
+            <Icon source="pencil-outline" size={16} color={theme.colors.primary} />
+            <Text variant="labelMedium" style={[styles.flex, { color: theme.colors.onSurfaceVariant }]}>
+              Editing your last message. Sending replaces it and its reply.
+            </Text>
+            <IconButton icon="close" size={16} style={styles.action} accessibilityLabel="Stop editing" onPress={cancelEdit} />
+          </View>
+        )}
         {(hasAttachments || working) && (
           <View style={styles.attachRow}>
             {images.map((b, i) => (
@@ -800,6 +869,13 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
                 <IconButton icon="close" size={14} style={styles.fileRemove} accessibilityLabel="Remove file" onPress={() => setFiles((list) => list.filter((_, j) => j !== i))} />
               </View>
             ))}
+            {texts && (
+              <View style={[styles.fileChip, { backgroundColor: theme.colors.surfaceVariant }]}>
+                <Icon source="message-text-outline" size={16} color={theme.colors.onSurfaceVariant} />
+                <Text variant="labelMedium" numberOfLines={1} style={styles.fileName}>Messages: {texts.label}</Text>
+                <IconButton icon="close" size={14} style={styles.fileRemove} accessibilityLabel="Remove messages" onPress={() => setTexts(undefined)} />
+              </View>
+            )}
             {working && <Text variant="labelMedium" style={{ color: theme.colors.onSurfaceVariant, alignSelf: 'center' }}>Reading file…</Text>}
           </View>
         )}
@@ -832,7 +908,7 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
         <View style={styles.composer}>
         <View ref={attachRef} collapsable={false}>
           <IconButton
-            icon="paperclip" size={22} iconColor={theme.colors.onSurfaceVariant} disabled={!ready || busy}
+            icon="paperclip" size={22} iconColor={theme.colors.onSurfaceVariant} disabled={!ready || busy || !!edit}
             accessibilityLabel="Attach a photo or file" onPress={openAttach} style={styles.composerIcon}
           />
         </View>
@@ -847,8 +923,19 @@ function Composer({ ready, incoming, onIncomingTaken, talkRequest = 0 }: Compose
             <Menu.Item leadingIcon="image-outline" title="Photo" onPress={() => addPhoto(false)} />
             {cameraSupported && <Menu.Item leadingIcon="camera-outline" title="Take a photo" onPress={() => addPhoto(true)} />}
             <Menu.Item leadingIcon="file-document-outline" title="PDF or text file" onPress={addFile} />
+            {messagesSupported && (
+              <Menu.Item
+                leadingIcon="message-text-outline" title="Messages"
+                onPress={() => {
+                  setMenu(false);
+                  if (canRead) setPicking(true);
+                  else setProblem('To read messages, switch on Read messages in Settings → Messages, allow it in Android and tick an app.');
+                }}
+              />
+            )}
           </Surface>
         </Modal>
+        <MessagesPicker visible={picking} onDismiss={() => setPicking(false)} onPick={(t) => { setPicking(false); setTexts(t); }} />
         {settings.webSearch && (
           <IconButton
             icon="web" size={22} disabled={!ready || busy} selected={web}
@@ -927,12 +1014,27 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
   const scroll = useRef<ScrollViewInstance>(null);
   const [toast, setToast] = useState<string | null>(null);
   const showCopied = useCallback(() => setToast('Copied'), []);
+  // The last message's words, while they're being edited in the message box.
+  const [edit, setEdit] = useState<{ text: string } | null>(null);
+  const startEdit = useCallback((text: string) => setEdit({ text }), []);
+  const endEdit = useCallback(() => setEdit(null), []);
+  useEffect(() => setEdit(null), [chat?.id]);
   const messages = chat?.messages ?? [];
+  // A long chat opens on its newest messages, and "Show earlier messages" brings the ones before, a page at a time:
+  // drawing every message of a long chat at once made it slow to open. Where it starts is set when the chat opens
+  // and only moves back, so nothing leaves the screen as new messages arrive.
+  const [shownFrom, setShownFrom] = useState({ id: chat?.id, from: Math.max(0, messages.length - PAGE) });
+  if (shownFrom.id !== chat?.id) setShownFrom({ id: chat?.id, from: Math.max(0, messages.length - PAGE) });
+  const from = shownFrom.id === chat?.id ? Math.min(shownFrom.from, Math.max(0, messages.length - 2)) : Math.max(0, messages.length - PAGE);
+  const shown = useMemo(() => messages.slice(from).map((m, k) => [m, from + k] as const), [messages, from]);
+  const showEarlier = useCallback(() => setShownFrom((s) => ({ ...s, from: Math.max(0, s.from - PAGE) })), []);
   const ready = !!status?.ready;
   // The latest reply, which can be tried again. A question a day's chat starts with Aislet's question, which
   // isn't a reply to anything, so it has no "Try again".
   const lastAi = messages.map((m) => m.role).lastIndexOf('assistant');
   const lastReply = messages.slice(0, Math.max(lastAi, 0)).some((m) => m.role === 'user') ? lastAi : -1;
+  // The last thing they said can be reworded and asked again (not in a "get to know me" chat, where it's an answer).
+  const lastAsked = chat?.mode ? -1 : messages.map((m) => m.role).lastIndexOf('user');
   // An answer already in Notes (word for word) shows as saved, so it isn't saved twice.
   const noteTexts = useMemo(() => new Set(notes.map((n) => n.text)), [notes]);
   const messagesRef = useRef(messages);
@@ -1016,20 +1118,33 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
     }
   }, [setLibraryChoice, answerFromLibrary, dismissFound]);
 
-  useEffect(() => {
-    scroll.current?.scrollToEnd({ animated: false });
-  }, [chat?.id]);
   // Follow a reply as it's written only while you're at the bottom, so scrolling up to read stays put. While it
   // streams, jump without animating: an animation started 15 times a second makes the text judder.
   const atBottom = useRef(true);
+  // Opening a chat lands on its newest message. A long chat's height settles in steps as its messages are measured,
+  // and an animated scroll started on the first step stopped part-way down (two times in three on the S25, with 32
+  // messages). So for a moment after opening, every change in height jumps straight to the end, whatever the scroll
+  // position says, and it jumps once more when that moment is over.
+  const opened = useRef(0);
+  const settling = () => Date.now() - opened.current < SETTLE_MS;
+  useEffect(() => {
+    opened.current = Date.now();
+    atBottom.current = true;
+    const end = () => scroll.current?.scrollToEnd({ animated: false });
+    end();
+    const timers = [setTimeout(end, 300), setTimeout(end, SETTLE_MS)];
+    return () => timers.forEach(clearTimeout);
+  }, [chat?.id]);
   const count = messages.length;
   useEffect(() => { atBottom.current = true; }, [count]); // a new message always shows
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (settling()) return; // heights are still changing, so where the page is says nothing about the reader yet
     const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
     atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 48;
   }, []);
   const follow = useCallback(() => {
-    if (atBottom.current) scroll.current?.scrollToEnd({ animated: !busy });
+    if (settling()) scroll.current?.scrollToEnd({ animated: false });
+    else if (atBottom.current) scroll.current?.scrollToEnd({ animated: !busy });
   }, [busy]);
 
   return (
@@ -1042,13 +1157,20 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
         onScroll={onScroll}
         scrollEventThrottle={100}
         keyboardShouldPersistTaps="handled"
+        // Earlier messages are added above what's on screen: keep what was being read where it is.
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
       >
+        {from > 0 && (
+          <Button compact mode="text" icon="chevron-up" onPress={showEarlier} style={styles.earlier}>
+            Show earlier messages
+          </Button>
+        )}
         {!messages.length ? (
           <Welcome onOpenSettings={onOpenSettings} />
         ) : (
-          messages.map((m, i) =>
+          shown.map(([m, i]) =>
             m.role === 'user' ? (
-              <UserMessage key={i} message={m} onCopied={showCopied} />
+              <UserMessage key={i} message={m} onCopied={showCopied} onEdit={i === lastAsked && !busy && !edit ? startEdit : undefined} />
             ) : (
               <AssistantMessage
                 key={i} index={i} text={m.content} asked={asksBefore(i)} last={i === lastReply} streaming={busy && i === messages.length - 1}
@@ -1088,7 +1210,7 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
             <Button compact onPress={onOpenSettings}>Settings</Button>
           </View>
         )}
-        <Composer ready={ready} incoming={incoming} onIncomingTaken={onIncomingTaken} talkRequest={talkRequest} />
+        <Composer ready={ready} incoming={incoming} onIncomingTaken={onIncomingTaken} talkRequest={talkRequest} edit={edit} onEditDone={endEdit} />
       </View>
       <Snackbar visible={!!toast} onDismiss={() => setToast(null)} duration={1500}>{toast ?? ''}</Snackbar>
     </View>
@@ -1111,6 +1233,8 @@ const styles = StyleSheet.create({
   aiBody: { flex: 1, gap: 6 },
   actions: { flexDirection: 'row', marginLeft: -8, marginTop: -2 },
   action: { margin: 0 },
+  earlier: { alignSelf: 'center' },
+  editing: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 6, paddingTop: 8 },
   noted: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', borderRadius: 12, paddingRight: 12, maxWidth: '100%' },
   actionCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, gap: 6, maxWidth: 520, marginTop: 4 },
   actionCardRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -1159,7 +1283,8 @@ const styles = StyleSheet.create({
   fileChip: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 12, paddingLeft: 10, minHeight: 34, maxWidth: 260, alignSelf: 'flex-end' },
   fileName: { flexShrink: 1, paddingRight: 10 },
   fileRemove: { margin: 0, marginLeft: -6 },
-  userCol: { alignSelf: 'flex-end', alignItems: 'flex-end', gap: 6, maxWidth: '85%' },
+  // A little more room above your message than below it, so each question sits with its answer.
+  userCol: { alignSelf: 'flex-end', alignItems: 'flex-end', gap: 6, maxWidth: '85%', marginTop: 8 },
   userThumbs: { flexDirection: 'row', gap: 6 },
   userThumb: { width: 140, height: 140, borderRadius: 16 },
   // Every icon is a 40 dp box with 2 dp around it, and the text box matches, so one line of text sits level

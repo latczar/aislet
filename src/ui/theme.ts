@@ -28,6 +28,9 @@ export const STATUS_COLOURS = { ready: '#22A06B', problem: '#D97706', checking: 
 // light grey page, near-black text and buttons, secondary text well above WCAG AA. Colour is kept for
 // meaning: blue links, and the green, amber and grey status dots.
 export const LINK = { light: '#1D4ED8', dark: '#8AB4FF' };
+// Your own messages in a chat: the one filled colour on the page, so what you said and what the AI said tell apart at
+// a glance. White on it passes WCAG AA (about 6:1) in both themes.
+export const MINE = { fill: '#2456DB', text: '#FFFFFF' };
 
 export const lightTheme: MD3Theme = {
   ...MD3LightTheme,

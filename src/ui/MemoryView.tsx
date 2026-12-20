@@ -46,7 +46,7 @@ function TidyItem({ change, memories, checked, onToggle }: { change: TidyChange;
 export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () => void; inBar?: boolean }) {
   const theme = useTheme();
   const {
-    memories, addMemory, removeMemory, proposeTidy, proposeCompress, applyTidy, undoTidy, settings, updateSettings, startInterview,
+    memories, addMemory, removeMemory, editMemory, proposeTidy, proposeCompress, applyTidy, undoTidy, settings, updateSettings, startInterview,
     status, busy,
   } = useStore();
   const [fact, setFact] = useState('');
@@ -58,11 +58,28 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
   const [toast, setToast] = useState<string | null>(null);
   const [undo, setUndo] = useState<TidyUndo | null>(null);
   // Sections folded away (what's no longer true starts folded), and sections showing all their facts.
-  const [folded, setFolded] = useState<Set<string>>(() => new Set(['earlier']));
+  // The tools (get to know me, tidy up, compress) start folded once there are facts, so the facts come first.
+  const [folded, setFolded] = useState<Set<string>>(() => new Set(memories.length ? ['earlier', 'tools'] : ['earlier']));
   const [showAll, setShowAll] = useState<Set<string>>(() => new Set());
   // Long sections show a summary until "Show each fact" lists them one by one.
   const [listed, setListed] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState('');
+  // The fact being reworded, and its new wording.
+  const [editing, setEditing] = useState<Memory | null>(null);
+  const [wording, setWording] = useState('');
+  const [editOpen, setEditOpen] = useState(false);
+  const startEdit = (m: Memory) => { setEditing(m); setWording(m.fact); setEditOpen(true); };
+  const saveEdit = async () => {
+    if (!editing || !wording.trim()) return;
+    try {
+      if (await editMemory(editing.id, wording)) {
+        setEditOpen(false);
+        show('Fact updated.');
+      } else show('You already have a fact that says that.');
+    } catch {
+      show("Couldn't save the change. Try again.");
+    }
+  };
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
   const matches = (m: Memory) => terms.every((t) => m.fact.toLowerCase().includes(t));
@@ -74,6 +91,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
   const current = memories.filter((m) => !m.until).length;
   const card = [styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }];
   const chosen = changes?.filter((_, i) => picked[i]) ?? [];
+  const toolsFolded = folded.has('tools') && !working; // never folded away while it's looking
 
   const add = async () => {
     if (await addMemory(fact)) setFact('');
@@ -128,9 +146,37 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
       <PageTitle inBar={inBar}>Memory</PageTitle>
       <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
         What it knows about you, learnt from your chats and feedback like "shorter, please". Undo anything it learns, or
-        remove it here. {settings.learn ? '' : 'Learning is off (Settings → More settings → Memory).'}
+        remove it here. {settings.learn ? '' : 'Learning is off (Settings → Memory).'}
       </Text>
 
+      <Surface style={card} elevation={0}>
+        <View style={styles.addRow}>
+          <Field
+            mode="outlined"
+            dense
+            style={styles.flex}
+            placeholder="Add a fact about you"
+            value={fact}
+            onChangeText={setFact}
+            onSubmitEditing={add}
+          />
+          <Button mode="contained-tonal" compact onPress={add} disabled={!fact.trim()}>Add</Button>
+        </View>
+      </Surface>
+
+      <View style={styles.group}>
+      <Pressable
+        style={styles.groupHead}
+        onPress={() => setFolded((f) => flip(f, 'tools'))}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !toolsFolded }}
+        accessibilityLabel="Get to know me, tidy up and compress"
+      >
+        <Icon source="tune-variant" size={18} color={theme.colors.onSurfaceVariant} />
+        <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>Get to know me, tidy up and compress</Text>
+        <Icon source={toolsFolded ? 'chevron-right' : 'chevron-down'} size={18} color={theme.colors.onSurfaceVariant} />
+      </Pressable>
+      {!toolsFolded && (
       <Surface style={card} elevation={0}>
         <Row
           title="Get to know me"
@@ -180,20 +226,9 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
               </Button>
             ))}
         />
-        <Divider />
-        <View style={styles.addRow}>
-          <Field
-            mode="outlined"
-            dense
-            style={styles.flex}
-            placeholder="Add a fact about you"
-            value={fact}
-            onChangeText={setFact}
-            onSubmitEditing={add}
-          />
-          <Button mode="contained-tonal" compact onPress={add} disabled={!fact.trim()}>Add</Button>
-        </View>
       </Surface>
+      )}
+      </View>
 
       {(current > SEARCH_FROM || searching) && (
         <Searchbar
@@ -201,6 +236,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
           value={query}
           onChangeText={setQuery}
           elevation={0}
+          inputStyle={styles.searchInput}
           style={[styles.search, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}
         />
       )}
@@ -230,6 +266,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
             <>
               <Divider />
               <List.Item
+                style={styles.tight}
                 title={label}
                 titleStyle={{ color: theme.colors.primary, fontFamily: FONT.medium }}
                 onPress={() => setListed((l) => flip(l, id))}
@@ -262,19 +299,29 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
                     <View key={m.id}>
                       {i > 0 && <Divider />}
                       <List.Item
+                        style={styles.tight}
                         title={m.fact}
                         titleNumberOfLines={4}
                         description={m.until ? `${m.added} to ${m.until}` : m.added}
                         right={(p) => (
-                          <IconButton
-                            icon="close"
-                            size={18}
-                            style={[styles.iconAction, p.style]}
-                            accessibilityLabel="Forget this"
-                            onPress={async () => {
-                              if (await confirm('Forget this?', m.fact, 'Forget')) removeMemory(m.id);
-                            }}
-                          />
+                          <View style={[styles.factActions, p.style]}>
+                            <IconButton
+                              icon="pencil-outline"
+                              size={18}
+                              style={styles.iconAction}
+                              accessibilityLabel="Edit this fact"
+                              onPress={() => startEdit(m)}
+                            />
+                            <IconButton
+                              icon="close"
+                              size={18}
+                              style={styles.iconAction}
+                              accessibilityLabel="Forget this"
+                              onPress={async () => {
+                                if (await confirm('Forget this?', m.fact, 'Forget')) removeMemory(m.id);
+                              }}
+                            />
+                          </View>
                         )}
                       />
                     </View>
@@ -283,6 +330,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
                     <>
                       <Divider />
                       <List.Item
+                        style={styles.tight}
                         title={showAll.has(id) ? 'Show fewer' : `Show all ${group.length}`}
                         titleStyle={{ color: theme.colors.primary, fontFamily: FONT.medium }}
                         onPress={() => setShowAll((a) => flip(a, id))}
@@ -322,6 +370,23 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
             </Button>
           </Dialog.Actions>
         </Dialog>
+        <Dialog visible={editOpen} onDismiss={() => setEditOpen(false)} style={styles.dialog}>
+          <Dialog.Title style={{ fontFamily: FONT.semibold }}>Edit this fact</Dialog.Title>
+          <Dialog.Content>
+            <Field
+              mode="outlined"
+              multiline
+              autoFocus
+              value={wording}
+              onChangeText={setWording}
+              accessibilityLabel="The fact"
+            />
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setEditOpen(false)}>Cancel</Button>
+            <Button mode="contained" disabled={!wording.trim() || wording.trim() === editing?.fact} onPress={saveEdit}>Save</Button>
+          </Dialog.Actions>
+        </Dialog>
       </Portal>
       <Snackbar
         visible={!!toast}
@@ -336,15 +401,17 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 20, gap: 14, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  page: { padding: 16, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
   h1: { fontFamily: FONT.semibold },
-  card: { borderRadius: 18, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
-  addRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 24, paddingVertical: 12 },
+  card: { borderRadius: 16, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
+  addRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 12, paddingRight: 24, paddingVertical: 8 },
   iconAction: { margin: 0 },
-  summary: { paddingHorizontal: 16, paddingVertical: 14, lineHeight: 24 },
+  factActions: { flexDirection: 'row', alignItems: 'center' },
+  summary: { paddingHorizontal: 16, paddingVertical: 12, lineHeight: 21 },
   flex: { flex: 1 },
   empty: { padding: 4 },
-  group: { gap: 8 },
+  group: { gap: 6 },
+  tight: { paddingVertical: 4 }, // half Paper's own row padding, like Row in rows.tsx
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
   tidySpinner: { marginRight: 22 },
   dialog: { maxWidth: 560, width: '92%', alignSelf: 'center', maxHeight: '85%' },
@@ -352,5 +419,6 @@ const styles = StyleSheet.create({
   tidyList: { paddingHorizontal: 20, paddingVertical: 12, gap: 14 },
   tidyItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   struck: { textDecorationLine: 'line-through' },
-  search: { borderRadius: 18, borderWidth: StyleSheet.hairlineWidth },
+  search: { height: 46, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
+  searchInput: { minHeight: 46, fontSize: 15 },
 });

@@ -7,6 +7,9 @@ export interface Message {
   images?: string[];          // attached photos, base64 JPEG (kept on this device only)
   files?: { name: string }[]; // names of attached files, for the chat to show
   web?: boolean;              // you: search the web for this one (the globe by the message box)
+  // You: read messages from the phone for this one (Settings → Messages). Only which ones is kept; the messages
+  // themselves are read when it's sent and never saved with the chat.
+  texts?: { app: string; name: string; since: number; label: string };
   searched?: { query: string; ok: boolean; sources?: { title: string; url: string }[] }; // AI: it searched the web first
   preparing?: boolean;        // AI, while it waits: the phone's model is loading or reading ahead (shown, never saved)
 }

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the app's manifest at build time, like any Android library's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    Lets Aislet see which of these messaging apps are on the phone, so it can offer them by name.
+    Only these: Aislet never asks Android for the list of every installed app.
+  -->
+  <queries>
+    <package android:name="com.google.android.apps.messaging" />
+    <package android:name="com.samsung.android.messaging" />
+    <package android:name="com.whatsapp" />
+    <package android:name="jp.naver.line.android" />
+    <package android:name="com.facebook.orca" />
+    <package android:name="org.telegram.messenger" />
+    <package android:name="org.thoughtcrime.securesms" />
+    <package android:name="com.viber.voip" />
+    <package android:name="com.tencent.mm" />
+    <package android:name="com.instagram.android" />
+    <package android:name="com.discord" />
+  </queries>
+  <application>
+    <!--
+      Android hands this service notifications only after the person switches on notification access for Aislet in
+      Android's settings. Exported because Android requires it of a notification listener; the permission means
+      only Android itself can connect to it.
+    -->
+    <service
+      android:name="app.aislet.messages.MessagesListener"
+      android:exported="true"
+      android:label="Aislet: read messages"
+      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+      <!-- Android 12 and later: never hand over ongoing notifications (calls, music, navigation). Aislet keeps none of them. -->
+      <meta-data
+        android:name="android.service.notification.disabled_filter_types"
+        android:value="ongoing" />
+    </service>
+  </application>
+</manifest>

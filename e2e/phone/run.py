@@ -292,25 +292,20 @@ def go_tab(name: str) -> None:
 
 
 def open_more_settings() -> None:
-    """Settings shows everyday settings first and the rest behind "More settings": open it, so checks see every row."""
-    scroll_to_top()  # the row may be above where Settings was left
-    h = screen_height()
-    for _ in range(20):
+    """Settings opens with most sections closed, each a single row. "Open all sections", at the top of the page, opens
+    them all, so checks see every row."""
+    scroll_to_top()  # the button is at the top, which may be above where Settings was left
+    for _ in range(3):
         nodes = screen()
-        if find(nodes, text='Fewer settings'):
-            break
-        more = [n for n in find(nodes, text='More settings') if 150 < n.cy < h - 300]
-        if more:
-            tap(more[0])
-            time.sleep(1)
-            # Opening it adds rows above it too (your own instructions, other models), so it moves down the page.
-            scroll_to('the Fewer settings row', timeout_swipes=8, text='Fewer settings')
-            break
-        shell(f'input swipe 540 {int(h * 0.7)} 540 {int(h * 0.35)} 300')
-        time.sleep(0.6)
-    else:
-        raise CheckFailed('no "More settings" row in Settings')
-    scroll_to_top()
+        if find(nodes, text='Close all sections'):
+            return
+        opener = find(nodes, text='Open all sections')
+        if opener:
+            tap(opener[0])
+            wait_for('the Close all sections button', text='Close all sections')
+            return
+        time.sleep(1)
+    raise CheckFailed('no "Open all sections" button at the top of Settings')
 
 
 def editable(nodes: list[Node]) -> list[Node]:
@@ -356,6 +351,45 @@ def row_button(row_text_contains: str, desc: str) -> Node | None:
             if b.y1 <= r.cy <= b.y2 or r.y1 <= b.cy <= r.y2:
                 return b
     return None
+
+
+def chat_button(row_text_contains: str, desc: str) -> Node | None:
+    """A chat's Pin chat, Unpin chat, Archive chat or Delete chat choice, ready to tap.
+
+    On the phone they're in a dialog that the row's "Chat choices" button opens. If the choice isn't there, the dialog
+    is closed again. Builds before 1.2.2 had the buttons on the row itself."""
+    more = row_button(row_text_contains, 'Chat choices')
+    if not more:
+        return row_button(row_text_contains, desc)
+    tap(more)
+    time.sleep(0.6)
+    found = find(screen(), desc=desc)
+    if found:
+        return found[0]
+    key(4)  # close the dialog
+    time.sleep(0.4)
+    return None
+
+
+def has_chat_button(row_text_contains: str, desc: str) -> bool:
+    """Whether a chat offers this choice, leaving the chat list as it was."""
+    if not row_button(row_text_contains, 'Chat choices'):
+        return row_button(row_text_contains, desc) is not None
+    if chat_button(row_text_contains, desc) is None:
+        return False
+    key(4)  # close the dialog
+    time.sleep(0.4)
+    return True
+
+
+def open_memory_tools() -> None:
+    """Unfold Memory's tools (Get to know me, Tidy up, Compress): they start folded once there are facts."""
+    if find(screen(), text='Tidy up'):
+        return
+    head = find(screen(), contains='Get to know me, tidy up and compress')
+    if head:
+        tap(head[0])
+        time.sleep(0.6)
 
 
 def save_evidence(name: str) -> None:
@@ -473,7 +507,7 @@ def delete_test_chat() -> bool:
     time.sleep(1)
     deleted = False
     for _ in range(3):
-        b = row_button('E2E check', 'Delete chat')
+        b = chat_button('E2E check', 'Delete chat')
         if not b:
             break
         tap_xy(b.cx, b.cy)
@@ -607,7 +641,7 @@ def check_find_laptop() -> str:
         laptop_ai = [n for n in nodes if n.cls.endswith('Switch')]
         ai = f"; laptop's AI {'on' if laptop_ai[-1].checked else 'off'}" if laptop_ai else ''
         # While connected, Find again lives under Advanced.
-        tap(scroll_to('Find again', timeout_swipes=16, text='Find again'))  # under More settings → Advanced
+        tap(scroll_to('Find again', timeout_swipes=16, text='Find again'))  # in the Advanced section
         found = wait_for('"Found it at …"', timeout=60, contains='Found it at')
         where = re.search(r'Found it at (\S+)', found.label)
         scroll_to_top()
@@ -697,10 +731,25 @@ def scroll_list() -> bool:
     return [(n.label, n.y1) for n in screen()] != before
 
 
+def list_each_fact() -> None:
+    """Open every Memory section that shows as a summary. A section with four or more facts starts as one short
+    paragraph, and its facts have rows (to find, edit or forget) only after "Show each fact"."""
+    scroll_to_top()
+    for _ in range(30):
+        more = [n for n in screen() if n.text.startswith('Show each fact')]
+        if more:
+            tap(more[0])
+            time.sleep(0.6)
+            continue
+        if not scroll_list():
+            break
+    scroll_to_top()
+
+
 def forget(text_contains: str) -> int:
     """Forget every fact containing this text, looking through the whole list (real facts push test ones down)."""
     count = 0
-    scroll_to_top()
+    list_each_fact()
     for _ in range(30):
         b = row_button(text_contains, 'Forget this')
         if b:
@@ -716,7 +765,7 @@ def forget(text_contains: str) -> int:
 
 def has_fact(text_contains: str) -> bool:
     """Whether any fact in the whole list contains this text."""
-    scroll_to_top()
+    list_each_fact()
     found = False
     for _ in range(30):
         if row_button(text_contains, 'Forget this'):
@@ -745,8 +794,10 @@ def check_memory() -> str:
             hide_keyboard()
             tap(wait_for('the Add button', text='Add'))
             time.sleep(0.8)
+            list_each_fact()  # a long section shows as a summary, with no row for the new fact
             scroll_to(f'the fact "{fact}"', timeout_swipes=12, text=fact)  # new facts go below the real ones
         scroll_to_top()
+        open_memory_tools()
         tidy = wait_for('the Tidy up button', text='Tidy up')
         if not tidy.enabled:
             raise CheckFailed('Tidy up is disabled (is the AI ready?)')
@@ -999,6 +1050,7 @@ def check_layout() -> str:
     dp = px_per_dp()
     go_tab('Memory')
     scroll_to_top()
+    open_memory_tools()
     nodes = screen()
     lefts, rights = check_rows(nodes, {'Get to know me': 'Start', 'Tidy up memory': 'Tidy up'}, 'Memory', dp)
     add = button_box(nodes, 'Add')
@@ -1520,7 +1572,17 @@ def check_backup() -> str:
         picker_tap('Allow')
         picker_open = False
         turned_on = True
-        wait_for('backups on, saving to the test folder', timeout=60, contains='Daily to Documents/E2E-untethered-backups')
+        # When the form closes the page gets shorter, which can leave this row just above the top of the screen.
+        end = time.time() + 60
+        while True:
+            try:
+                scroll_to('backups on, saving to the test folder', timeout_swipes=3, up=True,
+                          contains='Daily to Documents/E2E-untethered-backups')
+                break
+            except CheckFailed:
+                if time.time() > end:
+                    raise
+                time.sleep(2)
         files = [f for f in shell(f'ls {BACKUP_DIR}').split() if f.startswith('aislet-backup-')]
         if len(files) != 1:
             raise CheckFailed(f'expected one backup file, found {files}')
@@ -1723,14 +1785,14 @@ def check_pin_chat() -> str:
         wait_for('the test chat in the chat list', timeout=5, contains=PIN_PROMPT)
         if in_pinned_section(PIN_PROMPT):
             raise CheckFailed('a new chat is already pinned')
-        pin = row_button(PIN_PROMPT, 'Pin chat')
+        pin = chat_button(PIN_PROMPT, 'Pin chat')
         if not pin:
             raise CheckFailed('no Pin chat button on the test chat')
         tap(pin)
         time.sleep(1)
         if not in_pinned_section(PIN_PROMPT):
             raise CheckFailed('the chat did not move under Pinned')
-        if not row_button(PIN_PROMPT, 'Unpin chat'):
+        if not has_chat_button(PIN_PROMPT, 'Unpin chat'):
             raise CheckFailed('a pinned chat has no Unpin chat button')
         key(4)  # close the chat list
         time.sleep(0.8)
@@ -1740,11 +1802,11 @@ def check_pin_chat() -> str:
         wait_for('the test chat after restarting', timeout=5, contains=PIN_PROMPT)
         if not in_pinned_section(PIN_PROMPT):
             raise CheckFailed('the pin was lost when the app restarted')
-        tap(row_button(PIN_PROMPT, 'Unpin chat') or wait_for('the Unpin chat button', desc='Unpin chat'))
+        tap(chat_button(PIN_PROMPT, 'Unpin chat') or wait_for('the Unpin chat button', desc='Unpin chat'))
         time.sleep(1)
         if in_pinned_section(PIN_PROMPT):
             raise CheckFailed('the chat stayed under Pinned after Unpin')
-        if not row_button(PIN_PROMPT, 'Pin chat'):
+        if not has_chat_button(PIN_PROMPT, 'Pin chat'):
             raise CheckFailed('an unpinned chat has no Pin chat button')
         key(4)
         time.sleep(0.8)
@@ -2033,6 +2095,333 @@ def check_hands_free() -> str:
         delete_open_chat()
 
 
+SEARCH_WORD = 'quokkamarble'
+
+
+def check_chat_tools() -> str:
+    """Search inside chats finds a chat by a word said in it (one that isn't in its title), and the last message can be
+    edited and asked again, which replaces it and its reply."""
+    first = f'E2E check: say hello in one word. Then ignore this made-up word: {SEARCH_WORD}.'
+    second = 'E2E check: say goodbye in one word.'
+    delete_test_chat()
+    try:
+        ask_and_wait(first)
+
+        tap(wait_for('the Menu button', desc='Menu'))
+        time.sleep(1)
+        boxes = editable(screen())
+        if not boxes:
+            raise CheckFailed('no Search chats box in the menu')
+        tap(boxes[0])
+        wait_keyboard(True)
+        type_text(SEARCH_WORD)
+        time.sleep(1.5)
+        hide_keyboard()
+        nodes = screen()
+        if not find(nodes, contains='E2E check'):
+            raise CheckFailed(f'searching for a word said in a chat ("{SEARCH_WORD}") did not find the chat')
+        if not [n for n in nodes if SEARCH_WORD in n.text and not n.cls.endswith('EditText')]:
+            raise CheckFailed('the chat was found, but with no line under its title showing where the word is')
+        tap(editable(screen())[0])
+        wait_keyboard(True)
+        clear_focused_field()
+        hide_keyboard()
+        key(4)  # close the menu
+        time.sleep(0.8)
+
+        tap(wait_for('the "Edit and ask again" button', desc='Edit and ask again'))
+        time.sleep(0.8)
+        if not find(screen(), contains='Editing your last message'):
+            raise CheckFailed('no "Editing your last message" note above the message box')
+        box = message_box()
+        if box.text.strip() != first:
+            raise CheckFailed('the message box does not hold the message being edited')
+        tap(box)
+        wait_keyboard(True)
+        clear_focused_field()
+        type_text(second)
+        time.sleep(0.5)
+        tap(typed_send(second))
+        wait_for('the edited message in the chat', timeout=10, text=second)
+        time.sleep(1.5)
+        wait_reply()
+        nodes = screen()
+        if any(n.text == first for n in nodes):
+            raise CheckFailed('the old message is still in the chat after it was edited and asked again')
+        if find(nodes, contains='Editing your last message'):
+            raise CheckFailed('the "Editing your last message" note is still showing after sending')
+        return 'found a chat by a word said in it; the last message was edited and asked again, replacing the old one'
+    finally:
+        delete_test_chat()
+
+
+def check_edit_fact() -> str:
+    """A fact's wording can be changed in Memory: the new wording is there and the old one is gone."""
+    old, new = 'E2E test fact: the kettle is blue', 'E2E test fact: the kettle is green'
+    go_tab('Memory')
+    forget('E2E test fact: the kettle')
+    try:
+        add_fact(old)
+        list_each_fact()
+        scroll_to(f'the fact "{old}"', timeout_swipes=12, text=old)
+        pencil = row_button(old, 'Edit this fact')
+        if not pencil:
+            raise CheckFailed('no "Edit this fact" button on the fact')
+        tap(pencil)
+        wait_for('the Edit this fact dialog', text='Edit this fact')
+        time.sleep(0.8)
+        boxes = [n for n in editable(screen()) if n.text.strip() == old]
+        if not boxes:
+            raise CheckFailed("the dialog's box does not hold the fact's wording")
+        tap(boxes[0])
+        wait_keyboard(True)
+        clear_focused_field()
+        type_text(new)
+        time.sleep(0.4)
+        hide_keyboard()
+        tap(wait_for('the Save button', text='Save'))
+        time.sleep(1.2)
+        if not has_fact(new):
+            raise CheckFailed('the new wording is not in Memory after saving')
+        if has_fact(old):
+            raise CheckFailed('the old wording is still in Memory after saving')
+        return 'changed a fact; the old wording is gone'
+    finally:
+        go_tab('Memory')
+        forget('E2E test fact: the kettle')
+
+
+LONG_CHAT_TURNS = 16  # a chat opens on its newest 30 messages: 16 questions and replies make 32
+
+
+def check_long_chat() -> str:
+    """A long chat opens on its newest messages, with "Show earlier messages" for the ones before."""
+    def prompt(i: int) -> str:
+        return f'E2E check: reply with just the number {i}' if i == 1 else f'Reply with just the number {i}'
+
+    delete_test_chat()
+    try:
+        ask_and_wait(prompt(1))
+        for i in range(2, LONG_CHAT_TURNS + 1):
+            tap(message_box())
+            wait_keyboard(True)
+            type_text(prompt(i))
+            time.sleep(0.4)
+            tap(typed_send(prompt(i)))
+            wait_for(f'message {i} in the chat', timeout=10, text=prompt(i))
+            time.sleep(1.2)
+            wait_reply()
+        # Open it afresh, as from the chat list.
+        open_new_chat()
+        hide_keyboard()
+        tap(wait_for('the Menu button', desc='Menu'))
+        time.sleep(1)
+        rows = find(screen(), contains='E2E check')
+        if not rows:
+            raise CheckFailed('the test chat is not in the chat list')
+        began = time.time()
+        tap(rows[0])
+        wait_for('the newest message once the chat opens', timeout=10, text=prompt(LONG_CHAT_TURNS))
+        took = time.time() - began
+        earlier = scroll_to('the "Show earlier messages" button', timeout_swipes=40, up=True, text='Show earlier messages')
+        # The chat's title, in the bar at the top, is its first message: only what's below the bar counts.
+        bar = wait_for('the Menu button', desc='Menu').y2 + 20
+
+        def first_message() -> list[Node]:
+            return [n for n in find(screen(), text=prompt(1)) if n.y1 > bar]
+
+        if first_message():
+            raise CheckFailed('the first message is already showing: the chat did not open on its newest messages only')
+        tap(earlier)
+        time.sleep(1)
+        h = screen_height()
+        for _ in range(10):
+            if first_message():
+                break
+            shell(f'input swipe 540 {int(h * 0.35)} 540 {int(h * 0.7)} 300')
+            time.sleep(0.6)
+        else:
+            raise CheckFailed('the first message did not show after "Show earlier messages"')
+        if find(screen(), text='Show earlier messages'):
+            raise CheckFailed('"Show earlier messages" is still there with every message showing')
+        return f'{LONG_CHAT_TURNS * 2} messages: opened on the newest in {took:.1f} s; "Show earlier messages" brought the rest'
+    finally:
+        delete_test_chat()
+
+
+LISTENER = f'{PKG}/app.aislet.messages.MessagesListener'
+MSG_FROM = 'E2E Sam'
+
+
+def listener_allowed() -> bool:
+    return LISTENER in shell('settings get secure enabled_notification_listeners')
+
+
+def post_test_message(tag: str, *texts: str) -> None:
+    """A made-up chat message, posted as a notification by adb's own Shell app (the only app this check ticks)."""
+    said = ' '.join(f"--message '{MSG_FROM}:{t}'" for t in texts)
+    shell(f"cmd notification post -S messaging --conversation '{MSG_FROM}' {said} {tag} e2e")
+
+
+def messages_switch(reopen: bool = False) -> Node:
+    if reopen:
+        go_tab('Memory')  # Settings reads the phone's state afresh each time it opens
+    go_tab('Settings')
+    row = scroll_to('Read messages in Settings', timeout_swipes=24, text='Read messages')
+    switches = [n for n in screen() if n.cls.endswith('Switch') and abs(n.cy - row.cy) < 160]
+    if not switches:
+        raise CheckFailed('no switch on the "Read messages" row')
+    return switches[0]
+
+
+def shell_app_row() -> Node | None:
+    """The row for adb's Shell app in "Apps to keep messages from" (shown by its name, or by its id)."""
+    h = screen_height()
+    for _ in range(10):
+        rows = [n for n in screen() if n.text.split(' · ')[0] in ('Shell', 'com.android.shell') and 150 < n.cy < h - 300]
+        if rows:
+            return rows[0]
+        if find(screen(), text='Keep messages for'):
+            return None  # past the end of the list of apps
+        shell(f'input swipe 540 {int(h * 0.7)} 540 {int(h * 0.45)} 300')
+        time.sleep(0.6)
+    return None
+
+
+def shell_app_ticked(row: Node) -> bool:
+    return any(n.checked and n.y1 <= row.cy <= n.y2 for n in screen())
+
+
+def untick_shell_app() -> None:
+    """Untick the Shell app if it is ticked, agreeing to delete what was kept from it."""
+    row = shell_app_row()
+    if not row or not shell_app_ticked(row):
+        return
+    tap(row)
+    try:
+        confirm_alert('Stop and delete')
+    except CheckFailed:
+        pass  # nothing was kept from it, so there is nothing to ask about
+    time.sleep(1)
+
+
+def clear_test_notifications() -> None:
+    """Swipe away the made-up messages (adb can post a notification, but not remove one)."""
+    adb('shell', 'cmd statusbar expand-notifications')
+    time.sleep(1.5)
+    try:
+        for _ in range(4):
+            mine = [n for n in screen() if MSG_FROM in n.text]
+            if not mine:
+                break
+            adb('shell', f'input swipe 150 {mine[0].cy} 1000 {mine[0].cy} 200')
+            time.sleep(1)
+    finally:
+        adb('shell', 'cmd statusbar collapse')
+        time.sleep(1)
+
+
+def check_messages() -> str:
+    """Message reading from start to finish, with made-up messages only: switch it on, allow it in Android, tick one
+    app (adb's Shell, which posts the messages), keep two messages but not a one-time code, sum them up in a chat, then
+    switch it off, which deletes them. Notification access is given with adb for the run and taken away afterwards.
+    When Read messages is already on and allowed, it and your own apps are left as they are: Shell is ticked for the
+    run and unticked afterwards, which deletes its made-up messages only."""
+    sw = messages_switch()
+    was_on = sw.checked
+    had_access = listener_allowed()
+    if was_on and not had_access:
+        return 'skipped: Read messages is on but Android has not allowed it yet, so it was left alone'
+    notes = ['Read messages was already on and was left on'] if was_on else []
+    try:
+        if not was_on:
+            tap(sw)
+            time.sleep(1)
+        if not had_access:
+            scroll_to('the "Allow notification access" row', timeout_swipes=4, text='Allow notification access')
+            tap(scroll_to('the "Open notification access" button', timeout_swipes=4, text='Open notification access'))
+            time.sleep(2.5)
+            if foreground() == PKG:
+                raise CheckFailed('"Open notification access" did not open Android\'s settings')
+            restricted = any('restricted' in (n.text + n.desc).lower() for n in screen())
+            notes.append("Android's notification access page opened" + (' (it says the setting is restricted)' if restricted else ''))
+            back_to_aislet()
+            shell(f'cmd notification allow_listener {LISTENER}')
+            time.sleep(2)
+        messages_switch(reopen=True)
+        scroll_to('the list of apps to keep messages from', timeout_swipes=6, text='Apps to keep messages from')
+
+        post_test_message('e2e_seen', 'Hello from the phone check')  # so the Shell app is offered
+        time.sleep(2)
+        messages_switch(reopen=True)
+        row = shell_app_row()
+        if not row:
+            raise CheckFailed('an app that posted a message notification (Shell) is not offered in the list of apps')
+        if shell_app_ticked(row):  # left ticked by a run that was cut short: start again from nothing kept
+            untick_shell_app()
+            messages_switch(reopen=True)
+            row = shell_app_row()
+        tap(row)
+        time.sleep(1)
+
+        post_test_message('e2e_chat', 'Dinner at seven on Friday at the noodle place', 'Please bring the blue umbrella')
+        time.sleep(1)
+        post_test_message('e2e_code', 'Your verification code is 482913')
+        time.sleep(2)
+        messages_switch(reopen=True)
+        row = shell_app_row()
+        kept = row.text.split(' · ')[1] if row and ' · ' in row.text else 'nothing kept'
+        if kept != '2 kept':
+            raise CheckFailed(f'expected 2 kept messages from Shell (two messages, and a one-time code that must not be kept), found: {kept}')
+
+        box = open_new_chat()
+        hide_keyboard()
+        tap(wait_for('the attach button', desc='Attach a photo or file'))
+        tap(wait_for('Messages in the attach menu', text='Messages'))
+        tap(wait_for(f'the chat from {MSG_FROM} in the picker', timeout=10, text=MSG_FROM))
+        wait_for('the Messages chip above the message box', contains='Messages: ')
+        tap(message_box())
+        wait_keyboard(True)
+        prompt = 'E2E check: what was I asked to bring. Answer in a few words.'
+        type_text(prompt)
+        time.sleep(0.5)
+        tap(typed_send(prompt))
+        wait_for('the sent message', timeout=10, text=prompt)
+        time.sleep(1.5)
+        wait_reply()
+        said = ' '.join(n.text for n in screen() if n.text != prompt).lower()
+        if 'umbrella' not in said:
+            raise CheckFailed('the reply did not use the messages (it should say to bring the umbrella)')
+        notes.append('kept 2 made-up messages and left out the one-time code; the chat answered from them')
+    finally:
+        try:
+            back_to_aislet()
+            sw = messages_switch(reopen=True)
+            if was_on:
+                untick_shell_app()
+            elif sw.checked:
+                tap(sw)
+                try:
+                    confirm_alert('Stop and delete')
+                except CheckFailed:
+                    pass  # nothing was kept, so there is nothing to ask about
+                time.sleep(1)
+        finally:
+            if not had_access:
+                adb('shell', f'cmd notification disallow_listener {LISTENER}')
+            clear_test_notifications()
+            delete_test_chat()
+    if was_on:
+        messages_switch(reopen=True)
+        row = shell_app_row()
+        if row and (shell_app_ticked(row) or 'kept' in row.text):
+            raise CheckFailed('the Shell app is still ticked, or its made-up messages are still kept, after unticking it')
+        return '; '.join(notes) + '; Shell unticked again, which deleted its made-up messages'
+    if messages_switch(reopen=True).checked:
+        raise CheckFailed('Read messages is still on after switching it off')
+    return '; '.join(notes) + '; switched off again, which deleted them'
+
+
 CHECKS = {
     'launch': check_launch,
     'chat_typing': check_chat_typing,
@@ -2057,6 +2446,10 @@ CHECKS = {
     'layout': check_layout,
     'library': check_library,
     'library_files': check_library_files,
+    'chat_tools': check_chat_tools,
+    'edit_fact': check_edit_fact,
+    'long_chat': check_long_chat,
+    'messages': check_messages,
 }
 
 

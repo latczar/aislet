@@ -236,5 +236,49 @@ check('summary: a name inside the fact is kept', brain.shortFact('Sam', 'Samanth
 check('summary: newest first, joined with dots',
   brain.factSummary('Sam', [fact('1', 'Sam is a nurse'), fact('2', 'Sam likes climbing')]) === 'Likes climbing · Nurse');
 
+// ---- A draft written without its block ----
+const letter = 'Subject: Friday afternoon\n\nDear Ms Okafor,\n\nMay I take Friday afternoon off for a dentist appointment?\n\nKind regards,\nSam';
+let wrapped = brain.asDraft('Draft a short email to my headteacher asking for Friday afternoon off.', letter);
+check('draft: an unwrapped email is put in a draft block', wrapped === '```draft\n' + letter + '\n```', wrapped);
+wrapped = brain.asDraft('Write a text to my sister saying I will be late', "Here's a draft:\n\nHi Ana, I'm running about twenty minutes late, sorry! See you soon.");
+check('draft: the line introducing it stays outside', wrapped.startsWith("Here's a draft:\n\n```draft\nHi Ana"), wrapped);
+check('draft: a reply with a block is left alone', brain.asDraft('Draft an email to my boss', '```draft\nDear Jo,\nThanks.\n```') === '```draft\nDear Jo,\nThanks.\n```');
+check('draft: an explanation is not a draft', brain.asDraft('How does compound interest work?', letter) === letter);
+check('draft: asked for one, but the reply is not letter-shaped',
+  brain.asDraft('Write an email to my landlord', 'Who is it for, and what do you want to say?') === 'Who is it for, and what do you want to say?');
+check('draft: "hi" alone is too short to wrap', brain.asDraft('Write a message to Ana', 'Hi Ana!') === 'Hi Ana!');
+
+// ---- Chat titles ----
+const title = (text, want) => check(`title: ${want}`, brain.titleFrom(text) === want, brain.titleFrom(text));
+title('Help me plan my day. Ask me what I need to get done first.', 'Plan my day');
+title("Brainstorm ideas with me. Ask me what they're for first.", 'Brainstorm ideas with me');
+title('hi, can you help me write a note to my landlord about the boiler?', 'Write a note to my landlord about the boiler');
+title('Could you explain what a heat pump is?', 'Explain what a heat pump is');
+title('What is a heat pump?', 'What is a heat pump?');
+title('Please explain how a heat pump works', 'Explain how a heat pump works');
+title('What did Dr. Okafor say about the scan? I forgot.', 'What did Dr. Okafor say about the scan?');
+title('so what is the capital of Peru', 'What is the capital of Peru');
+title('Hi', 'Hi');
+title('I need to renew my passport before the trip in March and I have no idea where to start with the forms',
+  'Renew my passport before the trip in March and…');
+title('Sofa ideas', 'Sofa ideas');
+check('title: never longer than 48', brain.titleFrom('x'.repeat(200)).length <= 48);
+check('greeting: "hi"', brain.isGreeting('hi') && brain.isGreeting('Hello there!') && brain.isGreeting('good morning'));
+check('greeting: not a question', !brain.isGreeting('hi, what time is it in Lima?') && !brain.isGreeting('highlight this'));
+
+// ---- Searching inside chats ----
+const chatsIndex = {
+  one: { updated: 3, title: 'Plan my day', items: ['Sam: Help me plan my day\nAislet: Start with the dentist at ten, then the boiler repair.'] },
+  two: { updated: 2, title: 'Boiler', items: ['Sam: The boiler keeps losing pressure\nAislet: Check the filling loop first.', 'Sam: thanks'] },
+  three: { updated: 1, title: 'Cooking', items: ['Sam: What can I cook with lentils?\nAislet: A dal.'] },
+};
+let inside = brain.findChats(chatsIndex, 'boiler');
+check('search: finds a word said inside a chat', 'one' in inside && 'two' in inside && !('three' in inside), JSON.stringify(inside));
+check('search: shows the line that matched', inside.one.includes('boiler repair'), inside.one);
+inside = brain.findChats(chatsIndex, 'BOILER pressure');
+check('search: every word must be in one exchange', Object.keys(inside).join() === 'two', JSON.stringify(inside));
+check('search: nothing typed finds nothing', Object.keys(brain.findChats(chatsIndex, '  ')).length === 0);
+check('search: no match', Object.keys(brain.findChats(chatsIndex, 'giraffe')).length === 0);
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -1,0 +1,7 @@
+{
+  "name": "aislet-messages",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aislet reading your messages: a private copy, kept on the phone, of chat-message notifications from the apps you pick, so Aislet can sum them up when you ask.",
+  "license": "GPL-3.0-or-later"
+}
