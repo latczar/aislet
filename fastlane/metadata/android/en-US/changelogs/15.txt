@@ -1,0 +1,7 @@
+• Read messages (off by default): keep new chat messages from the apps you choose, on this phone only, and ask a chat to sum them up.
+• Search chats finds what was said in them, not just their titles.
+• Edit your last message and ask again.
+• Settings opens short: tap a section to open it.
+• Your own messages are blue, and a long chat opens quickly on its newest messages.
+• Change a fact's wording in Memory.
+• Clearer chat titles and a tidier menu.
