@@ -196,7 +196,8 @@ Run it after installing a new APK, before every release:
 python e2e/phone/run.py
 ```
 
-- **Before running:** connect the phone over adb, unlock it and leave it on the home screen. The runner won't start while another app is in front, and checks again before every tap, key, swipe and launch, so it never types into something else. If another app comes to the front during a run, the current check stops.
+- **Before running:** connect the phone over adb, unlock it and leave it on the home screen. The runner checks before every tap, key, swipe and launch that Aislet or the home screen is in front, so it never types into something else.
+- **Sharing the phone:** the runner waits until the phone is free before it starts: awake, Aislet or the home screen in front, and untouched for 30 seconds. If someone uses the phone during a check, that check stops, prints an `AGAIN` line and runs again once the phone is free (up to three tries). `--wait MINUTES` sets how long it waits each time (20 by default); `--wait 0` never waits or runs a check again.
 - **One check at a time:** `python e2e/phone/run.py chat_typing`. List them with `--list`. Every run starts with a fresh launch of the app.
 - **More than one device:** add `--device <serial>`.
 
@@ -240,6 +241,6 @@ The checks use made-up text starting "E2E" and clean up after themselves:
 - Text added to the name and instructions boxes is deleted before they save.
 - The performance mode is put back.
 
-When a check fails, a screenshot and screen dump go to `e2e/phone/out/`, which git ignores.
+When a check fails, a screenshot and screen dump go to `e2e/phone/out/`, which git ignores. They show the screen at the moment the check gave up (taken when `CheckFailed` is raised), not after the check has tidied up after itself.
 
 `chat_send` and `memory` use the AI, so they need it ready: the laptop's AI, or a downloaded phone model. Allow a few minutes for a full run.

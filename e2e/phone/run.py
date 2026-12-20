@@ -8,13 +8,14 @@ PASS or FAIL line per check. Exits non-zero if any check fails. Python standard 
     python e2e/phone/run.py --list           # list the checks
     python e2e/phone/run.py chat_typing memory
 
-Before running: unlock the phone and leave it on its home screen or in Aislet. The runner refuses to
-start while another app is in front, and checks again before every tap, key, swipe and launch, so it never
-types into something else. If another app comes to the front during a run, the current check stops.
+Before running: unlock the phone and leave it on its home screen or in Aislet. The runner waits until the
+phone is free (awake, Aislet or the home screen in front, untouched for 30 seconds) before it starts, and
+checks again before every tap, key, swipe and launch, so it never types into something else. If someone uses
+the phone during a run, the current check stops, and runs again once the phone is free.
 
 Test data is made up ("E2E ..." text) and removed afterwards: the test chat is deleted, test facts are
 forgotten, a saved test note is deleted, and changed fields and settings are put back as they were. On a failure
-a screenshot and screen dump go to e2e/phone/out/.
+a screenshot and screen dump go to e2e/phone/out/, showing the screen at the moment the check gave up.
 """
 from __future__ import annotations
 
@@ -40,8 +41,48 @@ LAUNCHERS = ('launcher', 'nexuslauncher', 'trebuchet', 'lawnchair')
 MARGIN = 2
 
 
+# The phone counts as free once nobody has touched it for this long (seconds).
+QUIET_S = 30
+
+
 class CheckFailed(Exception):
-    pass
+    """A check gave up: the message says what it expected. The screen at that moment is kept (see `Moment`),
+    because a check's own tidying-up changes the screen before the failure is reported."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)
+        remember_moment()
+
+
+@dataclass
+class Moment:
+    """What was on the phone when a check gave up."""
+    stamp: str
+    png: bytes
+    xml: str
+    front: str   # the app in front
+    panel: bool  # the notification panel was open
+
+
+moment: Moment | None = None  # from the latest CheckFailed raised while a check ran
+remembering = False           # on while a check runs; off while a moment is taken, since adb can raise CheckFailed too
+
+
+def remember_moment() -> None:
+    global moment, remembering
+    if not remembering:
+        return
+    remembering = False
+    try:
+        front = foreground()
+        panel = panel_open()
+        png = subprocess.run([os.environ.get('ADB', 'adb'), 'exec-out', 'screencap', '-p'], capture_output=True, timeout=20).stdout
+        xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty', timeout=40, check=False)
+        moment = Moment(time.strftime('%H%M%S'), png, xml, front, panel)
+    except Exception:  # best effort: the failure itself still gets reported
+        pass
+    finally:
+        remembering = True
 
 
 # ---------- adb ----------
@@ -393,15 +434,72 @@ def open_memory_tools() -> None:
 
 
 def save_evidence(name: str) -> None:
+    """A screenshot and screen dump for a failed check: the screen as it was when the check gave up, if that was
+    kept, else as it is now."""
     OUT.mkdir(exist_ok=True)
-    stamp = time.strftime('%H%M%S')
     try:
-        png = subprocess.run([os.environ.get('ADB', 'adb'), 'exec-out', 'screencap', '-p'], capture_output=True, timeout=20).stdout
+        if moment:
+            stamp, png, xml = moment.stamp, moment.png, moment.xml
+        else:
+            stamp = time.strftime('%H%M%S')
+            png = subprocess.run([os.environ.get('ADB', 'adb'), 'exec-out', 'screencap', '-p'], capture_output=True, timeout=20).stdout
+            xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty', timeout=40, check=False)
         (OUT / f'{stamp}-{name}.png').write_bytes(png)
-        xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty', timeout=40, check=False)
         (OUT / f'{stamp}-{name}.xml').write_text(xml, encoding='utf-8')
     except Exception:  # evidence is best effort
         pass
+
+
+# ---------- sharing the phone with its owner ----------
+
+def ours(front: str) -> bool:
+    """Aislet, the home screen, or Android's file picker while a check has it open."""
+    return front == PKG or any(l in front for l in LAUNCHERS) or (picker_open and PICKER in front)
+
+
+def idle_s() -> float:
+    """Seconds since the phone was last touched (a tap sent by adb counts too). Endless on a phone that doesn't say."""
+    m = re.search(r'mLastInteractivePowerHintTime=\d+ \((\d+) ms ago\)', adb('shell', 'dumpsys power', check=False))
+    return int(m.group(1)) / 1000 if m else float('inf')
+
+
+def phone_free(quiet_s: float = QUIET_S) -> bool:
+    """Awake and unlocked, Aislet or the home screen in front, the notification panel closed, and untouched for a while."""
+    try:
+        if 'mWakefulness=Awake' not in adb('shell', 'dumpsys power', check=False):
+            return False
+        if 'isKeyguardShowing=true' in adb('shell', 'dumpsys window', check=False):
+            return False
+        if not ours(foreground()) or panel_open():
+            return False
+        return idle_s() >= quiet_s
+    except CheckFailed:
+        return False
+
+
+def wait_until_free(minutes: float) -> bool:
+    """Wait, up to this many minutes, for the phone to be free. Nothing is tapped or typed while waiting."""
+    end = time.time() + minutes * 60
+    said = False
+    while not phone_free():
+        if time.time() > end:
+            return False
+        if not said:
+            print(f'Waiting for the phone: awake, on Aislet or the home screen, and untouched for {QUIET_S} s.', flush=True)
+            said = True
+        time.sleep(6)
+    return True
+
+
+def interrupted(error: Exception) -> bool:
+    """Whether a check failed because someone used the phone: another app or the notification panel was in front
+    when it gave up, or is now. A check that opens another app itself (the calendar, Android's settings) can be
+    counted too, which only means it runs again."""
+    if str(error).startswith('stopped'):
+        return True
+    if moment and (moment.panel or not ours(moment.front)):
+        return True
+    return not phone_free(quiet_s=0)
 
 
 # ---------- the checks ----------
@@ -2477,6 +2575,9 @@ def main() -> int:
     parser.add_argument('--list', action='store_true', help='list the checks and exit')
     parser.add_argument('--device', help='adb serial, if more than one device is connected')
     parser.add_argument('--force', action='store_true', help='run even if another app is in front')
+    parser.add_argument('--wait', type=float, default=20, metavar='MINUTES',
+                        help='how long to wait for the phone to be free, before the first check and after someone '
+                             'uses it during one, which then runs again (default 20; 0 never waits or runs a check again)')
     args = parser.parse_args()
     if args.list:
         for name, fn in CHECKS.items():
@@ -2487,6 +2588,8 @@ def main() -> int:
     unknown = [c for c in args.checks if c not in CHECKS]
     if unknown:
         sys.exit(f"Unknown check(s): {', '.join(unknown)}. Use --list.")
+    if args.wait and not args.force:
+        wait_until_free(args.wait)  # if it never is, preflight says why
     preflight(args.force)
     version = re.search(r'versionName=(\S+)', shell(f'dumpsys package {PKG}'))
     print(f"Aislet {version.group(1) if version else '?'} on {shell('getprop ro.product.model').strip()}")
@@ -2494,25 +2597,41 @@ def main() -> int:
     names = args.checks or list(CHECKS)
     if 'launch' not in names:
         names = ['launch', *names]  # every run starts from a fresh launch
+    global moment, remembering
     failed = skipped = 0
     for i, name in enumerate(names):
-        started = time.time()
-        try:
-            detail = CHECKS[name]()
-            print(f'PASS {name} ({time.time() - started:.0f} s): {detail}', flush=True)
-        except Exception as e:  # report and carry on with the next check
-            failed += 1
-            print(f'FAIL {name} ({time.time() - started:.0f} s): {e}', flush=True)
-            save_evidence(name)
+        tries, passed_it = 0, False
+        while True:
+            tries += 1
+            started = time.time()
+            moment, remembering = None, True
             try:
-                hide_keyboard()
-            except Exception:
-                pass
-            if name == 'launch':
-                skipped = len(names) - i - 1
-                for rest in names[i + 1:]:
-                    print(f'SKIP {rest}: the app did not start', flush=True)
+                detail = CHECKS[name]()
+                remembering = False
+                passed_it = True
+                print(f'PASS {name} ({time.time() - started:.0f} s): {detail}', flush=True)
                 break
+            except Exception as e:  # report and carry on with the next check
+                remembering = False
+                took = time.time() - started
+                used = interrupted(e)
+                save_evidence(name)
+                if used and tries < 3 and args.wait:
+                    print(f'AGAIN {name} ({took:.0f} s): {e}. The phone was in use, so this check runs again once it is free.', flush=True)
+                    if wait_until_free(args.wait):
+                        continue
+                failed += 1
+                print(f'FAIL {name} ({took:.0f} s): {e}', flush=True)
+                try:
+                    hide_keyboard()
+                except Exception:
+                    pass
+                break
+        if name == 'launch' and not passed_it:
+            skipped = len(names) - i - 1
+            for rest in names[i + 1:]:
+                print(f'SKIP {rest}: the app did not start', flush=True)
+            break
     passed = len(names) - failed - skipped
     print(f"{passed}/{len(names)} passed" + (f', {skipped} not run' if skipped else '') + (f'; evidence in {OUT}' if failed else ''))
     return 1 if failed else 0
