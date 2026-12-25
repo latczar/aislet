@@ -158,6 +158,46 @@ check(search("moonbread") and not search("Menu Ignore"), "a web page's text is s
 check(any("Ysolde" in h["text"] for h in search("creme brulee cafe")), "accents don't matter: creme finds crème")
 check(len(search("quillberry seeds")) == 1, "a file and its copy give one answer, not two", str(search("quillberry seeds")))
 check(not search("snorkelwisp"), "hidden files and linked files are never searched")
+
+# Passages picked at random (Quiz me), from a folder of its own with made-up files long enough to ask about.
+QUIZ = TMP / "Quiz"
+QUIZ.mkdir()
+long_text = lambda word: " ".join(f"The made-up {word} number {i} hums at {i * 3} hertz when the lamp is lit." for i in range(1, 40))  # noqa: E731
+(QUIZ / "Wumble guide.txt").write_text(long_text("wumble"), encoding="utf-8")
+(QUIZ / "Fennick notes.md").write_text(f"# Fennick notes\n\n## Care\n\n{long_text('fennick')}\n\n## Odd\n\nShort.", encoding="utf-8")
+(QUIZ / ".hidden.txt").write_text(long_text("snorkelwisp"), encoding="utf-8")
+quiz = library.FileLibrary(TMP / "appdata" / "quiz.db", [QUIZ], hub.read_pdf_pages)
+check(quiz.sample(5) == [], "nothing is picked before the files have been looked at")
+quiz.index()
+picked = quiz.sample(20)
+check(len(picked) >= 4 and all(len(p["text"]) >= library.MIN_SAMPLE and p["bookTitle"] for p in picked),
+      "random passages are long enough to ask about and name their file", str([(p["bookTitle"], len(p["text"])) for p in picked]))
+check(len({p["path"] for p in picked}) == len(picked), "no passage is picked twice")
+check({p["bookTitle"] for p in picked} == {"Wumble guide", "Fennick notes"}, "every file can be picked from", str({p["bookTitle"] for p in picked}))
+check(not any("snorkelwisp" in p["text"] or p["text"].strip() == "Short." for p in picked), "hidden files and short scraps are never picked")
+one = quiz.sample(20, "Fennick notes")
+check(one and all(p["bookTitle"] == "Fennick notes" and p["title"] == "Care" for p in one), "passages can be picked from one file, and name their part", str(one[:1]))
+check(quiz.sample(5, "No such file") == [], "a file that isn't there gives no passages")
+check(len(quiz.sample(1)) == 1, "no more passages are picked than asked for")
+check(len({tuple(p["path"] for p in quiz.sample(3)) for _ in range(12)}) > 1, "the pick changes from one go to the next")
+
+# A file that is mostly headings still gives its few real passages, and a search inside one file isn't crowded out by
+# another file with hundreds of matches. Made-up files again.
+ODD = TMP / "Odd"
+ODD.mkdir()
+scraps = "\n\n".join(f"## Part {i}\n\nShort." for i in range(1, 90))
+(ODD / "Scraps.md").write_text(f"# Scraps\n\n{scraps}\n\n## Real one\n\n{long_text('quibbet')}", encoding="utf-8")
+(ODD / "A crowd.txt").write_text("\n\n".join(f"Entry {i}. " + " ".join(["The made-up wumble hums at dusk."] * 18) for i in range(1, 560)), encoding="utf-8")
+(ODD / "Zed notes.txt").write_text("Only this file says the made-up wumble sleeps in the zedbarn at noon.", encoding="utf-8")
+odd = library.FileLibrary(TMP / "appdata" / "odd.db", [ODD], hub.read_pdf_pages)
+odd.index()
+real = len(odd.sample(20, "Scraps"))
+check(real >= 2 and all(len(odd.sample(2, "Scraps")) == 2 for _ in range(15)), "a file that is mostly headings still gives its real passages", str(real))
+found = odd.search("wumble", 5, "Zed notes")
+check(len(found) == 1 and found[0]["bookTitle"] == "Zed notes" and "zedbarn" in found[0]["text"], "a search inside one file finds it, however many other files match", str([p["bookTitle"] for p in found]))
+check(len(odd.search("wumble", 5)) == 5, "a search of every file still gives as many as asked for")
+check(odd.search("wumble", 5, "No such file") == [], "a search inside a file that isn't there finds nothing")
+check(odd.search("wumble", 5, '" OR 1=1 --') == [], "a file name is never read as search syntax")
 for bad in ['"', '" OR 1=1 --', "NEAR(a b)", "*", "-x", "a" * 600, "", "boiler) OR (", "\u0000"]:
     try:
         r = search(bad)
@@ -277,6 +317,33 @@ check(stopped.get("problem") == library.STOPPED and not reads, "a file that stop
 (STOP / "Heavy.txt").write_text("Changed: the made-up word quorlix is fine now.", encoding="utf-8")
 check(again.index()["books"][0].get("searchable") and reads, "once the file changes, it's read again")
 library.read_file = real_read
+
+# ---- Reading one file in order: what the reader shows ----
+READ = TMP / "Read"
+READ.mkdir()
+paras = [(f"Part {i}. The made-up brindlewort grows {i} centimetres a week in a damp corner. " * 6).strip() for i in range(1, 41)]
+(READ / "Long guide.txt").write_text("\n\n".join(paras), encoding="utf-8")
+(READ / "Short.md").write_text("# Short\n\n## One\n\nThe made-up plim is blue.\n\n## Two\n\nThe made-up plim sings at dusk.\n", encoding="utf-8")
+shelf = library.FileLibrary(TMP / "appdata" / "read.db", [READ], hub.read_pdf_pages)
+on_shelf = {b["title"]: b["path"] for b in shelf.index()["books"]}
+long_path, short_path = on_shelf["Long guide"], on_shelf["Short"]
+whole = shelf.read(long_path, 0, 60)
+check(whole["start"] == 0 and whole["total"] == len(whole["pages"]) > 5, "a file is read from its start, and says how long it is", f'{whole["total"]} passages')
+check("\n\n".join(p["text"] for p in whole["pages"]) == "\n\n".join(paras), "read in order, the passages are the whole file, nothing twice or missing")
+check([p["rank"] for p in whole["pages"]] == list(range(whole["total"])), "each passage says how far into the file it is")
+some = shelf.read(long_path, 5, 3)
+check(some["start"] == 5 and [p["text"] for p in some["pages"]] == [p["text"] for p in whole["pages"][5:8]], "a page of passages starts where asked")
+seventh = int(whole["pages"][7]["path"][1:])
+check(shelf.read(long_path, 0, 2, seventh)["start"] == 7, "the reader can open at a passage a search found")
+check(shelf.read(long_path, 0, 2, 987654321)["start"] == 0, "a passage number that isn't this file's is ignored")
+past = shelf.read(long_path, 9999, 5)
+check(past["start"] == whole["total"] - 1 and len(past["pages"]) == 1, "asking past the end gives the last passage")
+check([p["title"] for p in shelf.read(short_path, 0, 10)["pages"]] == ["Short", "One", "Two"][-len(shelf.read(short_path, 0, 10)["pages"]):], "passages keep the name of their part", str(shelf.read(short_path, 0, 10)))
+check(shelf.read(str(READ / "Nope.txt"), 0, 5) == {"pages": [], "start": 0, "total": 0}, "a file that isn't in the library reads as nothing")
+check(shelf.has(long_path) and not shelf.has(str(READ / "Nope.txt")) and not shelf.has(str(TMP / "appdata" / "read.db")), "only the library's own files count as its own")
+(READ / "Short.md").unlink()
+shelf.books()
+check(shelf.read(short_path, 0, 10)["total"] == 0, "a file taken out of the folder is no longer read")
 
 failed = [n for ok, n in results if not ok]
 print(f"\n{len(results) - len(failed)}/{len(results)} passed")

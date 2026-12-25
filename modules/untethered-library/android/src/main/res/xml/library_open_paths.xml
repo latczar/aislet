@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only folders a library file can be handed over from: Aislet's library folders (see LIBRARY_FOLDER and
+     OLD_LIBRARY_FOLDER in src/library.ts) and the app's own "libraries" folder. -->
+<paths>
+  <external-path name="library" path="Aislet/Libraries/" />
+  <external-path name="library-old" path="Untethered/Libraries/" />
+  <external-files-path name="library-own" path="libraries/" />
+</paths>

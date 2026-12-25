@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Lets the person open one of their own library files in another app. Not exported: an app gets a file only
+         when Aislet hands that one file over, and then only to read it. -->
+    <provider
+      android:name="app.untethered.library.LibraryOpenProvider"
+      android:authorities="${applicationId}.library.open"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/library_open_paths" />
+    </provider>
+  </application>
+</manifest>

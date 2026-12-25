@@ -354,16 +354,35 @@ async function aside<T>(ctx: LlamaContext, job: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Ask the chat's model for JSON (learning, tidying) without losing its reading of the chat. */
+// Ways to ask for JSON, strictest first. llama.rn's own template with a JSON-only reply can fail outright on a phone
+// (seen on an S25 with Qwen3.5 4B: "std::exception" before a word is read), so the same question is then asked as a
+// chat reply is (see chatml.ts): first held to JSON, then with only the instructions asking for it. The way that
+// works is remembered until the app restarts.
+const JSON_WAYS = ['template', 'prompt', 'plain'] as const;
+let jsonWay = 0;
+
+/** Ask the chat's model for JSON (learning, tidying, a quiz question) without losing its reading of the chat. */
 function askJson(ctx: LlamaContext, messages: Message[], maxTokens: number, skip: () => boolean): Promise<string> {
   return aside(ctx, async () => {
-    if (skip()) return ''; // a message was sent while the reading was saved
-    const asked = ctx.completion({
-      messages: toLlama(messages.map(({ images: _i, ...m }) => m)), n_predict: maxTokens, temperature: 0, stop: STOP,
-      jinja: true, enable_thinking: false, response_format: { type: 'json_object' },
-    });
-    if (skip()) stopJob(); // sent just as it started
-    return (await asked).text ?? '';
+    const text = messages.map(({ images: _i, ...m }) => m);
+    const base = { n_predict: maxTokens, temperature: 0, stop: STOP };
+    for (;;) {
+      if (skip()) return ''; // a message was sent while the reading was saved
+      const way = JSON_WAYS[jsonWay];
+      try {
+        const asked = way === 'template'
+          ? ctx.completion({ ...base, messages: toLlama(text), jinja: true, enable_thinking: false, response_format: { type: 'json_object' } })
+          : way === 'prompt'
+            ? ctx.completion({ ...base, prompt: chatmlPrompt(text), response_format: { type: 'json_object' } })
+            : ctx.completion({ ...base, prompt: chatmlPrompt(text) });
+        if (skip()) stopJob(); // sent just as it started
+        return (await asked).text ?? '';
+      } catch (e) {
+        if (skip() || jsonWay >= JSON_WAYS.length - 1) throw e;
+        jsonWay++;
+        console.log(`[ember] asking for JSON by "${way}" failed (${(e as Error).message}); trying "${JSON_WAYS[jsonWay]}"`.slice(0, 300));
+      }
+    }
   });
 }
 

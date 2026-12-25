@@ -39,11 +39,21 @@ export interface FileList {
   skipped: number;   // files left out because there were too many
 }
 
+/** Part of one of your own files, in reading order: what the reader shows a page at a time. */
+export interface FileRead {
+  pages: LibraryPage[]; // passages one after another; each one's `rank` is how many passages into the file it is
+  start: number;        // how many passages into the file the first of these is
+  total: number;        // passages in the whole file
+}
+
 /** Where your own files are read: the phone (native module) or the laptop (hub). */
 export interface FileLibrary {
   books(): Promise<FileList>;  // quick: no file contents read
   index(): Promise<FileList>;  // reads new and changed files; can take a while the first time
-  search(query: string, limit: number): Promise<LibraryPage[]>;
+  search(query: string, limit: number, book?: string): Promise<LibraryPage[]>; // in one file when its title is given
+  sample?(limit: number, book?: string): Promise<LibraryPage[]>; // passages picked at random (for Quiz me), from one file when its title is given
+  read?(path: string, start: number, limit: number, at?: number): Promise<FileRead>; // one file in order; `at`: start at this passage number instead
+  openFile?(path: string): Promise<void>; // in the app this device opens that kind of file with; the file is only read
   openFolder: (() => Promise<void>) | null; // the laptop can show the folder; on a phone, people use their Files app
 }
 
@@ -57,10 +67,20 @@ export interface LibraryHit {
   text: string;
   score: number;  // for ordering
   match?: number; // share of the question's words in the passage
+  file?: string;  // your own file: its path, so the reader can open it
+  at?: number;    // your own file: the passage's number in it, so the reader can open there
+}
+
+/** The number in a passage's own path ("#12" → 12), or 0 for a Kiwix page. */
+export function passageNumber(path: string): number {
+  const m = /^#(\d+)$/.exec(path);
+  return m ? Number(m[1]) : 0;
 }
 
 /** Where Aislet keeps libraries, and where you put your own files, under the phone's shared storage. */
 export const LIBRARY_FOLDER = 'Aislet/Libraries';
+/** The kinds of file Aislet reads as your own files, by the ending of the name. */
+export const FILE_TYPES = ['pdf', 'epub', 'txt', 'text', 'md', 'markdown', 'html', 'htm', 'xhtml'];
 /** Where it kept them when it was called Untethered. Libraries there are still used, where they are. */
 export const OLD_LIBRARY_FOLDER = 'Untethered/Libraries';
 /** Kiwix's own folder: Android deletes it when Kiwix is uninstalled, so libraries are moved out of it. */
@@ -168,7 +188,10 @@ export function libraryCandidates(question: string, pages: LibraryPage[], max = 
       .map((text) => ({ text, score: keywordScore(question, text) }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 2)
-      .forEach((c) => candidates.push({ book: page.bookTitle, title: page.title, text: c.text, score: c.score + bonus, match: c.score }));
+      .forEach((c) => candidates.push({
+        book: page.bookTitle, title: page.title, text: c.text, score: c.score + bonus, match: c.score,
+        ...(kiwix ? {} : { file: page.book, at: passageNumber(page.path) }),
+      }));
   }
   return candidates.sort((a, b) => b.score - a.score).slice(0, max);
 }

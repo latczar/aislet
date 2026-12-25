@@ -60,6 +60,8 @@ class LibraryFiles(private val context: Context) {
     const val READ_MS = 120_000L
     const val PASSAGE = 700
     const val MAX_PASSAGE = 1200
+    const val MIN_SAMPLE = 160 // characters: a passage shorter than this has nothing in it to quiz on
+    const val SAMPLE_TRIES = 400 // the most passages `sample` looks at to find enough long ones (as in pc/library.py)
     const val SCHEMA = "1"
 
     const val EMPTY = "This file is empty."
@@ -92,6 +94,7 @@ class LibraryFiles(private val context: Context) {
   private val indexLock = Any()
   @Volatile private var visible: Set<Long> = emptySet() // documents in the last look at the folders: only these are searched
   @Volatile private var readingNow: String? = null // the file being read now, if any
+  @Volatile private var order: Pair<Long, LongArray>? = null // the reader's open file: its passages' row numbers, in order
   private var pdfReady = false
   private var db: SQLiteDatabase? = null
   private var reader: ExecutorService = Executors.newSingleThreadExecutor()
@@ -256,6 +259,7 @@ class LibraryFiles(private val context: Context) {
   }
 
   private fun forget(d: SQLiteDatabase, id: Long) {
+    order = null
     val copies = ArrayList<Long>()
     d.rawQuery("SELECT id FROM docs WHERE same_as = ?", arrayOf(id.toString())).use { while (it.moveToNext()) copies.add(it.getLong(0)) }
     d.execSQL("DELETE FROM passages WHERE doc = ?", arrayOf(id))
@@ -308,6 +312,7 @@ class LibraryFiles(private val context: Context) {
     } finally {
       readingNow = null
     }
+    order = null
     d.beginTransaction()
     try {
       val saved = id
@@ -684,7 +689,7 @@ class LibraryFiles(private val context: Context) {
   private class Hit(val rowid: Long, val doc: Long, val section: String, val text: String, val title: String, val path: String)
 
   /** The passages that best match, as library pages (see LibraryPage in src/library.ts). */
-  fun search(query: String, limit: Int): List<Map<String, Any>> {
+  fun search(query: String, limit: Int, title: String = ""): List<Map<String, Any>> {
     val terms = queryTerms(query)
     val shown = visible
     if (terms.isEmpty() || shown.isEmpty()) return emptyList()
@@ -694,8 +699,11 @@ class LibraryFiles(private val context: Context) {
       val match = terms.joinToString(joiner) { "\"$it\"" }
       d.rawQuery(
         "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path " +
-          "FROM passages JOIN docs ON docs.id = CAST(passages.doc AS INTEGER) WHERE passages MATCH ? LIMIT 400",
-        arrayOf(match),
+          "FROM passages JOIN docs ON docs.id = CAST(passages.doc AS INTEGER) WHERE passages MATCH ?" +
+          // One file's own search looks in that file only: picked afterwards from every file's best, its passages
+          // could all be crowded out by files read before it.
+          (if (title.isEmpty()) "" else " AND docs.title = ?") + " LIMIT 400",
+        if (title.isEmpty()) arrayOf(match) else arrayOf(match, title),
       ).use { c ->
         while (c.moveToNext()) {
           val hit = Hit(c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "")
@@ -712,5 +720,84 @@ class LibraryFiles(private val context: Context) {
     return scored.sortedWith(compareBy<Pair<Hit, Double>>({ -it.second }, { it.first.rowid })).take(limit).map { it.first }.mapIndexed { i, h ->
       mapOf("book" to h.path, "bookTitle" to h.title, "path" to "#${h.rowid}", "title" to h.section, "rank" to i, "text" to h.text)
     }
+  }
+
+  /**
+   * A few passages picked at random, as library pages: what "Quiz me" asks about. From one file when its title is
+   * given. Short scraps (a heading, a page number) are left out: there's nothing in them to ask.
+   */
+  fun sample(limit: Int, title: String): List<Map<String, Any>> {
+    val shown = visible
+    if (shown.isEmpty()) return emptyList()
+    val d = database()
+    val docs = HashMap<Long, Pair<String, String>>() // id → title, path
+    d.rawQuery("SELECT id, title, path FROM docs", null).use { c ->
+      while (c.moveToNext()) docs[c.getLong(0)] = (c.getString(1) ?: "") to (c.getString(2) ?: "")
+    }
+    val wanted = shown.filter { id -> docs[id]?.let { title.isEmpty() || it.first == title } == true }.toSet()
+    // Only the row numbers are read here, not the text, so a big library costs little.
+    val ids = ArrayList<Long>()
+    d.rawQuery("SELECT rowid, CAST(doc AS INTEGER) FROM passages", null).use { c ->
+      while (c.moveToNext()) if (c.getLong(1) in wanted) ids.add(c.getLong(0))
+    }
+    ids.shuffle()
+    val out = ArrayList<Map<String, Any>>()
+    // Short scraps are skipped, so more rows are tried than are wanted: up to SAMPLE_TRIES, so a file that is mostly
+    // headings still gives its few real passages, and one that is nothing but headings isn't read end to end.
+    for (rowid in ids.take(SAMPLE_TRIES)) {
+      d.rawQuery("SELECT CAST(doc AS INTEGER), section, text FROM passages WHERE rowid = $rowid", null).use { c ->
+        if (c.moveToNext()) {
+          val doc = docs[c.getLong(0)]
+          val text = c.getString(2) ?: ""
+          if (doc != null && text.length >= MIN_SAMPLE) {
+            out.add(mapOf("book" to doc.second, "bookTitle" to doc.first, "path" to "#$rowid", "title" to (c.getString(1) ?: ""), "rank" to out.size, "text" to text))
+          }
+        }
+      }
+      if (out.size >= limit) break
+    }
+    return out
+  }
+
+  /** Whether a file is one of the library's own: the only files Aislet hands to another app to open. */
+  fun has(path: String): Boolean =
+    database().rawQuery("SELECT 1 FROM docs WHERE path = ?", arrayOf(path)).use { it.moveToFirst() }
+
+  /**
+   * One file's text in the order it was written, a page of passages at a time: what the reader shows. `at` is a
+   * passage's own number (the "#12" a search or a quiz gave), to start at that passage; otherwise the page starts
+   * `start` passages in. Says where the page starts and how many passages the file has, so the reader knows how far
+   * through it is. As in pc/library.py.
+   */
+  fun read(path: String, start: Int, limit: Int, at: Long): Map<String, Any> {
+    val none = mapOf("pages" to emptyList<Map<String, Any>>(), "start" to 0, "total" to 0)
+    val d = database()
+    var id = -1L
+    var title = ""
+    d.rawQuery("SELECT id, title FROM docs WHERE path = ? AND problem = '' AND same_as IS NULL", arrayOf(path)).use { c ->
+      if (c.moveToFirst()) { id = c.getLong(0); title = c.getString(1) ?: "" }
+    }
+    if (id < 0 || id !in visible) return none
+    // A file's passages were saved one after another, so their row numbers run in reading order. Finding them means
+    // looking through every file's, so the list is kept while this is the file being read.
+    val ids = order?.takeIf { it.first == id }?.second ?: run {
+      val found = ArrayList<Long>()
+      d.rawQuery("SELECT rowid FROM passages WHERE CAST(doc AS INTEGER) = $id ORDER BY rowid", null).use { c ->
+        while (c.moveToNext()) found.add(c.getLong(0))
+      }
+      found.toLongArray().also { order = id to it }
+    }
+    if (ids.isEmpty()) return none
+    val there = if (at > 0) ids.binarySearch(at) else -1
+    val from = (if (there >= 0) there else start).coerceIn(0, ids.size - 1)
+    val pages = ArrayList<Map<String, Any>>()
+    for (i in from until minOf(ids.size, from + limit)) {
+      d.rawQuery("SELECT section, text FROM passages WHERE rowid = ${ids[i]}", null).use { c ->
+        if (c.moveToFirst()) {
+          pages.add(mapOf("book" to path, "bookTitle" to title, "path" to "#${ids[i]}", "title" to (c.getString(0) ?: ""), "rank" to i, "text" to (c.getString(1) ?: "")))
+        }
+      }
+    }
+    return mapOf("pages" to pages, "start" to from, "total" to ids.size)
   }
 }

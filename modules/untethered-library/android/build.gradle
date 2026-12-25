@@ -16,6 +16,8 @@ android {
 
 dependencies {
   implementation 'com.facebook.react:react-android'
+  // FileProvider: hands one library file to the person's reader app, read-only (Apache 2.0).
+  implementation 'androidx.core:core:1.13.1'
   // Kiwix's reader for .zim files, with its full-text search (GPL-3.0).
   implementation 'org.kiwix:libkiwix:2.2.4'
   // Reads the text of your own PDFs, in Java (no native code) (Apache 2.0).

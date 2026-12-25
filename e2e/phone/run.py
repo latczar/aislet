@@ -318,8 +318,8 @@ def scroll_to_top() -> None:
 
 
 def go_tab(name: str) -> None:
-    """Open Chat, Memory, Notes or Settings from the menu (☰). Its tiles sit above the chat list, so a chat with the
-    same title can't be mistaken for one."""
+    """Open Chat, Memory, Notes, Library or Settings from the menu (☰). Its tiles sit above the chat list, so a chat
+    with the same title can't be mistaken for one."""
     hide_keyboard()
     if not find(screen(), desc='Close menu'):
         tap(wait_for('the Menu button', desc='Menu'))
@@ -1454,14 +1454,14 @@ def answer_from_library(prompt: str) -> str:
 
 
 def check_library() -> str:
-    """A made-up library in the app's folder shows in Settings, is offered after the reply, and answering from it
-    uses its made-up fact."""
+    """A made-up library in the app's folder shows on the Library page, is offered after the reply, and answering
+    from it uses its made-up fact."""
     try:
         shell(f'mkdir -p {LIBRARY_DIR}')
         adb('push', str(LIBRARY_FIXTURE), f'{LIBRARY_DIR}/e2e-library.zim')
         check_launch()  # a fresh start lists it
-        go_tab('Settings')
-        scroll_to('the test library in Settings, Libraries', text='E2E Test Library')
+        go_tab('Library')
+        scroll_to('the test library on the Library page', text='E2E Test Library')
         scroll_to_top()
         tap(open_new_chat())
         wait_keyboard(True)
@@ -1475,7 +1475,7 @@ def check_library() -> str:
         if '42' not in reply:
             raise CheckFailed(f'the answer from the library did not use it (no "42 hours"): {reply[:160]!r}')
         cited = 'E2E Test Library' in reply
-        return (f'listed in Settings; reply in {first:.0f} s, then offered; answering from it used the made-up fact'
+        return (f'listed on the Library page; reply in {first:.0f} s, then offered; answering from it used the made-up fact'
                 + (', and named the library' if cited else ''))
     finally:
         if not delete_test_chat():
@@ -1507,7 +1507,7 @@ def remote_fingerprints(names: list[str]) -> dict[str, str]:
 
 
 def scroll_either(what: str, **match) -> Node:
-    """Scroll down to it, or back up: files that can't be read are listed first, above the ones already passed."""
+    """Scroll down to it, or back up: files still being read are listed first, above the ones already passed."""
     try:
         return scroll_to(what, **match)
     except CheckFailed:
@@ -1515,7 +1515,8 @@ def scroll_either(what: str, **match) -> Node:
 
 
 def check_library_files() -> str:
-    """Your own files in the library folder are listed (or say why not), searched, cited, and never changed."""
+    """Your own files in the library folder are listed on the Library page (or say why not), found by its search,
+    used in an answer, and never changed."""
     files = own_test_files()
     local = Path(tempfile.mkdtemp(prefix='aislet-e2e-files-'))
     try:
@@ -1528,7 +1529,7 @@ def check_library_files() -> str:
         if len(before) != len(files) or any(before[n].split()[0] != expected[n] for n in files):
             raise CheckFailed(f'the test files did not reach the phone intact: {before}')
         check_launch()  # a fresh start lists them and reads them
-        go_tab('Settings')
+        go_tab('Library')
         rows = {
             'e2e-boiler-notes': 'Markdown',
             'E2E Tale of Orrin': 'Ebook · 2 chapters',
@@ -1538,7 +1539,7 @@ def check_library_files() -> str:
         }
         seen = []
         for title, described in rows.items():
-            row = scroll_either(f'"{title}" in Settings, Libraries', text=title)
+            row = scroll_either(f'"{title}" on the Library page', text=title)
             end = time.time() + 90  # the first read happens in the background
             while True:
                 near = [n.text for n in screen() if n.text and 0 < n.cy - row.cy < 160]
@@ -1547,10 +1548,37 @@ def check_library_files() -> str:
                 if time.time() > end:
                     raise CheckFailed(f'"{title}" never showed "{described}" (showed {near[:2]})')
                 time.sleep(1.5)
-                row = scroll_either(f'"{title}" in Settings, Libraries', text=title)
+                row = scroll_either(f'"{title}" on the Library page', text=title)
             seen.append(title)
         if find(screen(), desc='Delete e2e-boiler-notes') or find(screen(), desc='Delete e2e-manual'):
             raise CheckFailed('your own files have a delete button')
+
+        # The page's own search looks inside the files and offers to answer from what it found.
+        scroll_to_top()
+        boxes = editable(screen())
+        if not boxes:
+            raise CheckFailed('no search box on the Library page')
+        tap(boxes[0])
+        wait_keyboard(True)
+        type_text('Zephyrion boiler')
+        hide_keyboard()
+        wait_for('the passage from the made-up note', timeout=30, contains='1.4 bar')
+        nodes = screen()
+        if not find(nodes, text='Ask Aislet'):
+            raise CheckFailed('the Library search found the passage but does not offer "Ask Aislet"')
+        if not find(nodes, contains='e2e-boiler-notes'):
+            raise CheckFailed('the passage found does not say which file it is from')
+        tap(editable(screen())[0])
+        wait_keyboard(True)
+        clear_focused_field()
+        hide_keyboard()
+
+        # Inside one file there is nothing that deletes it: Aislet only reads your own files.
+        tap(scroll_either('the made-up note in the list again', text='e2e-boiler-notes'))
+        wait_for("the file's own page", timeout=8, text='When it matches a question in a chat')
+        if find(screen(), contains='Delete'):
+            raise CheckFailed("a file's own page offers to delete it")
+        tap(wait_for('the way back to all files', desc='Back to all files'))
         scroll_to_top()
         tap(open_new_chat())
         wait_keyboard(True)
@@ -1566,11 +1594,95 @@ def check_library_files() -> str:
         after = remote_fingerprints(list(files))
         if after != before:
             raise CheckFailed(f'a file was changed by reading it: before {before}, after {after}')
-        return (f'{len(seen)} files listed (2 with reasons they can\'t be read); reply in {time.time() - started:.0f} s used the '
-                f'note{" and named it" if cited else ""}; all {len(files)} files unchanged')
+        return (f'{len(seen)} files listed (2 with reasons they can\'t be read); the Library search found the note; reply in '
+                f'{time.time() - started:.0f} s used it{" and named it" if cited else ""}; all {len(files)} files unchanged')
     finally:
         if not delete_test_chat():
             print('  note: could not find the test chat to delete', file=sys.stderr)
+        adb('shell', f'rm -rf {LIBRARY_DIR}', check=False)
+        shutil.rmtree(local, ignore_errors=True)
+
+
+# Quiz me: questions from a made-up file, long enough to ask about. A wrong answer is kept in one note, and the
+# check takes its own line out again through Revisit, so nothing of it is left on the phone.
+QUIZ_FILE = 'e2e-quiz-guide.md'
+QUIZ_TEXT = (
+    '# E2E quiz guide\n\n## Lantern\n\n'
+    'The made-up Lumen-7 lantern runs for 42 hours on three Quillcell batteries. Its amber light is for reading maps, '
+    'and its white light reaches 60 metres. Hold the side button for five seconds to lock it, so that it cannot '
+    'switch on inside a rucksack.\n\n## Stove\n\n'
+    'The made-up Brackenfire stove boils one litre of water in four minutes. It burns for 90 minutes on one '
+    'canister, and the canister must be warmed in a pocket when the air is below freezing. Never light it inside '
+    'the tent: light it in the porch with the door open.\n'
+)
+QUIZ_KNOWN = {'Close the quiz', 'Menu', 'Add files', 'Back to all files'}
+
+
+def quiz_options(nodes: list[Node], below: int) -> list[Node]:
+    """The answers on the question card: the labelled buttons under the question."""
+    return [n for n in nodes if n.desc and n.cy > below and n.desc not in QUIZ_KNOWN and not n.desc.startswith('From ')
+            and not n.cls.endswith('EditText') and n.desc not in ('Next', 'Finish')]
+
+
+def check_quiz() -> str:
+    """Quiz me writes a question from a made-up file, marks the answer and names the file; a miss goes in one note,
+    and Revisit takes it out again."""
+    local = Path(tempfile.mkdtemp(prefix='aislet-e2e-quiz-'))
+    try:
+        shell(f'mkdir -p {LIBRARY_DIR}')
+        (local / QUIZ_FILE).write_text(QUIZ_TEXT, encoding='utf-8')
+        adb('push', str(local / QUIZ_FILE), f'{LIBRARY_DIR}/{QUIZ_FILE}')
+        check_launch()  # a fresh start lists it and reads it
+        go_tab('Library')
+        row = scroll_either('the made-up guide on the Library page', text='e2e-quiz-guide')
+        end = time.time() + 90
+        while not any('Markdown' in n.text for n in screen() if n.text and 0 < n.cy - row.cy < 160):
+            if time.time() > end:
+                raise CheckFailed('the made-up guide was never read')
+            time.sleep(1.5)
+            row = scroll_either('the made-up guide on the Library page', text='e2e-quiz-guide')
+        tap(row)
+        wait_for('"Quiz me on this file"', timeout=8, text='Quiz me on this file')
+        tap(wait_for('the Start button', desc='Start the quiz'))
+        started = time.time()
+        progress = wait_for('the first question', timeout=240, text='1 of 5')
+        took = time.time() - started
+        nodes = screen()
+        options = quiz_options(nodes, progress.cy)
+        # The question is the text between the count and the answers; it nearly always ends in "?", but may not.
+        first = min((o.cy for o in options), default=10 ** 6)
+        questions = sorted((n.text for n in nodes if n.text and n.text[-1] in '?.:…' and progress.cy < n.cy < first), key=len, reverse=True)
+        if not questions or len(options) < 3:
+            raise CheckFailed(f'no question with at least three answers (question {questions[:1]}, answers {[o.desc for o in options]})')
+        tap(options[0])
+        end = time.time() + 8
+        while True:
+            nodes = screen()
+            right, miss = find(nodes, text='Right'), find(nodes, contains='Not quite')
+            if right or miss:
+                break
+            if time.time() > end:
+                raise CheckFailed('tapping an answer did not say whether it was right')
+            time.sleep(0.4)
+        if not find(nodes, contains='From e2e-quiz-guide'):
+            raise CheckFailed('the answered question does not say which file it is from')
+        if not [n for n in nodes if n.desc.endswith(', right answer')]:
+            raise CheckFailed('the right answer is not marked')
+        tap(wait_for('the quiz Close button', desc='Close the quiz'))
+        tap(wait_for('the way back to all files', desc='Back to all files'))
+        outcome = 'answered right'
+        if miss:
+            # The miss is the newest line in the note, so it is the first card in Revisit: say we know it, and it goes.
+            tap(scroll_either('Revisit, with the missed question', desc='Revisit the questions you missed'))
+            # The note keeps the question without brackets or arrows, so only its start is looked for.
+            wait_for('the missed question in Revisit', timeout=8, contains=re.split(r'[(→]', questions[0])[0].strip()[:30])
+            tap(wait_for('Show the answer', text='Show the answer'))
+            tap(wait_for('"I knew it"', text='I knew it'))
+            time.sleep(1)
+            tap(wait_for('the Revisit Close button', desc='Close the quiz'))
+            outcome = 'answered wrong: saved to the note, then cleared in Revisit'
+        return f'a question from the made-up file in {took:.0f} s ("{questions[0][:60]}"), {len(options)} answers; {outcome}'
+    finally:
         adb('shell', f'rm -rf {LIBRARY_DIR}', check=False)
         shutil.rmtree(local, ignore_errors=True)
 
@@ -1582,6 +1694,128 @@ picker_open = False
 BACKUP_DIR = '/sdcard/Documents/E2E-untethered-backups'
 BACKUP_FACT = 'E2E backup fact: restored from a backup'
 PASSPHRASE = 'E2E pass 4242 x'
+
+def wait_for_desc_start(start: str, timeout: float = 10) -> Node:
+    """A button whose spoken name starts with this (the rest of the name says its state)."""
+    end = time.time() + timeout
+    while True:
+        hits = [n for n in screen() if n.desc.startswith(start)]
+        if hits:
+            return hits[0]
+        if time.time() > end:
+            raise CheckFailed(f'no button named "{start}…" appeared within {timeout:.0f} s')
+        time.sleep(0.5)
+
+
+READER_PARTS = ['Mooring', 'Locks', 'Engine checks', 'Water tank', 'Stove', 'Ropes', 'Winter', 'Batteries', 'Bilge', 'Tunnels', 'Swing bridges', 'Paint']
+
+
+def reader_text() -> str:
+    """A made-up handbook, long enough to need scrolling and more than one fetch of passages."""
+    out = ['# Canal boat handbook', '', 'A made-up handbook for the narrowboat Wren, written for testing.', '']
+    for n, part in enumerate(READER_PARTS, 1):
+        out += [f'## {part}', '']
+        for k in range(1, 8):
+            out += [f'{part}, note {k}. On the made-up narrowboat Wren, the {part.lower()} routine takes about {n * k + 3} minutes. '
+                    f'Start at the bow and work back to the stern, checking each fitting by hand. '
+                    f'Write the date in the log on page {n * 10 + k}, and tell the next crew what you found. '
+                    f'If anything looks worn, mark it with the green tape kept in locker {k}.', '']
+    return '\n'.join(out)
+
+
+def reading_place() -> tuple[str, int]:
+    """The part and the percentage the reader's top bar shows, e.g. ("Locks", 14)."""
+    node = wait_for('how far through the file it is', timeout=15, contains='% read')
+    m = re.search(r'(?:(.*) · )?(\d+)% read', node.text)
+    if not m:
+        raise CheckFailed(f'the reader shows {node.text!r}, not how far through the file it is')
+    return m.group(1) or '', int(m.group(2))
+
+
+def check_reader() -> str:
+    """A made-up file opens to read from its first line, the place in it is kept when the app restarts, earlier text
+    is added without losing that place, and the file is left exactly as it was. Only Aislet can hand the file to
+    another app: a request from outside is refused."""
+    local = Path(tempfile.mkdtemp(prefix='aislet-e2e-reader-'))
+    h = screen_height()
+    title = f'e2e-reader-{os.urandom(2).hex()}'  # a new name each run: the app keeps a place for each file it has opened
+    READER_FILE = f'{title}.md'
+    try:
+        shell(f'mkdir -p {LIBRARY_DIR}')
+        (local / READER_FILE).write_text(reader_text(), encoding='utf-8')
+        adb('push', str(local / READER_FILE), f'{LIBRARY_DIR}/{READER_FILE}')
+        before = remote_fingerprints([READER_FILE])
+        check_launch()  # a fresh start lists it and reads it
+        go_tab('Library')
+        row = scroll_either('the made-up handbook on the Library page', text=title)
+        end = time.time() + 90
+        while not any('Markdown' in n.text for n in screen() if n.text and 0 < n.cy - row.cy < 160):
+            if time.time() > end:
+                raise CheckFailed('the made-up handbook was never read')
+            time.sleep(1.5)
+            row = scroll_either('the made-up handbook on the Library page', text=title)
+        tap(row)
+        wait_for('"Open in another app"', timeout=8, text='Open in another app')
+        tap(wait_for('"Read"', timeout=8, text='Read'))
+        wait_for('the first line of the handbook', timeout=15, contains='A made-up handbook for the narrowboat Wren')
+        if reading_place()[1] != 0:
+            raise CheckFailed(f'a file not read before opened at {reading_place()}, not at its start')
+        for _ in range(7):
+            shell(f'input swipe 540 {int(h * 0.75)} 540 {int(h * 0.3)} 250')
+            time.sleep(0.5)
+        time.sleep(2.5)  # the place is written a moment after the scrolling stops
+        part, percent = reading_place()
+        if percent < 5 or not part:
+            raise CheckFailed(f'after scrolling on, the reader shows {part!r} at {percent}%')
+        key(4)  # Back closes the book, not the page
+        carry = wait_for('"Carry on reading" on the file\'s page', timeout=8, text='Carry on reading')
+        if not find(screen(), contains=f'{percent}% of the way'):
+            raise CheckFailed(f'the file\'s page does not say {percent}% after closing the book there')
+
+        check_launch()  # the place is kept on the phone, not just while the app is open
+        go_tab('Library')
+        tap(scroll_either('the made-up handbook on the Library page', text=title))
+        tap(wait_for('"Carry on reading" after a restart', timeout=10, text='Carry on reading'))
+        again_part, again = reading_place()
+        if again_part != part or abs(again - percent) > 3:
+            raise CheckFailed(f'left at {part} {percent}%, but it opened again at {again_part} {again}%')
+        tap(wait_for('"Show earlier"', timeout=8, text='Show earlier'))
+        time.sleep(2.5)
+        after_part, after = reading_place()
+        if after_part != part or abs(after - again) > 3:
+            raise CheckFailed(f'"Show earlier" moved the place from {again_part} {again}% to {after_part} {after}%')
+        shell(f'input swipe 540 {int(h * 0.35)} 540 {int(h * 0.7)} 300')  # the earlier text is there to scroll up to
+        time.sleep(1.5)
+        up_part, up = reading_place()
+        if up >= after:
+            raise CheckFailed(f'after "Show earlier", scrolling up stayed at {up_part} {up}%')
+        tap(wait_for_desc_start('Text size'))
+        time.sleep(1.5)
+        sized_part, sized = reading_place()
+        if abs(sized - up) > 6:
+            raise CheckFailed(f'changing the text size moved the place from {up_part} {up}% to {sized_part} {sized}%')
+        tap(wait_for_desc_start('Text size'))
+        time.sleep(0.8)
+        tap(wait_for_desc_start('Text size'))  # back to the size it started at
+        time.sleep(1.2)
+        tap(wait_for('the reader\'s close button', desc='Close the book'))
+        wait_for('the file\'s page after closing the book', timeout=8, text='Carry on reading')
+
+        # Handing a file to another app is Aislet's to do: nothing outside it can ask for one.
+        outside = adb('shell', f'content read --uri content://{PKG}.library.open/library-own/{READER_FILE}', check=False, timeout=15)
+        if 'made-up handbook' in outside:
+            raise CheckFailed('another program could read a library file without being handed it')
+        if f'{PKG}.library.open' not in adb('shell', f'dumpsys package {PKG}', timeout=20):
+            raise CheckFailed('the app has nothing to hand a file to another app with')
+        now = remote_fingerprints([READER_FILE])
+        if now != before:
+            raise CheckFailed(f'reading changed the file: {before} -> {now}')
+        return (f'opened at its first line; left at {part} {percent}% and opened there again after a restart ({again}%); '
+                f'"Show earlier" kept the place ({after}%) and added the text above ({up_part} {up}%); text size kept it ({sized}%); '
+                'file unchanged; a read from outside the app is refused')
+    finally:
+        adb('shell', f'rm -rf {LIBRARY_DIR}', check=False)
+        shutil.rmtree(local, ignore_errors=True)
 
 
 def picker_tap(label: str, timeout: float = 15) -> None:
@@ -2544,6 +2778,8 @@ CHECKS = {
     'layout': check_layout,
     'library': check_library,
     'library_files': check_library_files,
+    'quiz': check_quiz,
+    'reader': check_reader,
     'chat_tools': check_chat_tools,
     'edit_fact': check_edit_fact,
     'long_chat': check_long_chat,

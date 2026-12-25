@@ -107,10 +107,17 @@ function RemindersCard() {
   );
 }
 
-export function NotesView({ inBar }: { inBar?: boolean }) {
+/** `open` is the id of a note to open straight away (one the Library's search found); `onOpened` says it's been taken. */
+export function NotesView({ inBar, open, onOpened }: { inBar?: boolean; open?: string | null; onOpened?: () => void }) {
   const theme = useTheme();
   const { notes } = useStore();
   const [editing, setEditing] = useState<Partial<Note> | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const note = notes.find((n) => n.id === open);
+    if (note) setEditing(note);
+    onOpened?.();
+  }, [open, notes, onOpened]);
 
   if (editing) return <Editor note={editing} onDone={() => setEditing(null)} />;
 

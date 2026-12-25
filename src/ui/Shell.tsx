@@ -1,5 +1,5 @@
-// Layout: a sidebar on the PC; on the phone, a menu (☰) that slides in with chats, Memory, Notes and Settings.
-import React, { useCallback, useEffect, useState } from 'react';
+// Layout: a sidebar on the PC; on the phone, a menu (☰) that slides in with chats, Memory, Notes, Library and Settings.
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, Image, Modal, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Button, Divider, Drawer, Icon, IconButton, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,6 +9,7 @@ import { tap } from './actions';
 import { useBackCloses } from './back';
 import { ChatList } from './ChatList';
 import { ChatHeader, ChatView } from './ChatView';
+import { LibraryView } from './LibraryView';
 import { MemoryView } from './MemoryView';
 import { NotesView } from './NotesView';
 import { SettingsView } from './SettingsView';
@@ -21,11 +22,12 @@ import { type WidgetAction, useWidgetLinks } from '../widget';
 import { useQuestionLinks } from '../dailyQuestion';
 import { FONT } from './theme';
 
-type ViewKey = 'chat' | 'memory' | 'notes' | 'settings';
-const ROUTES = [
+type ViewKey = 'chat' | 'memory' | 'notes' | 'library' | 'settings';
+const ALL_ROUTES = [
   { key: 'chat', title: 'Chat', focusedIcon: 'message-text', unfocusedIcon: 'message-text-outline' },
   { key: 'memory', title: 'Memory', focusedIcon: 'brain', unfocusedIcon: 'brain' },
   { key: 'notes', title: 'Notes', focusedIcon: 'note-text', unfocusedIcon: 'note-text-outline' },
+  { key: 'library', title: 'Library', focusedIcon: 'bookshelf', unfocusedIcon: 'bookshelf' },
   { key: 'settings', title: 'Settings', focusedIcon: 'cog', unfocusedIcon: 'cog-outline' },
 ] as const;
 
@@ -33,8 +35,11 @@ export function Shell() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { newChat, askQuestion, busy, stop, snapshot, startView, memories, notes, loaded } = useStore();
+  const { newChat, askQuestion, busy, stop, snapshot, startView, memories, notes, loaded, libraries } = useStore();
+  // The Library page is left out where this build can't read libraries at all.
+  const ROUTES = useMemo(() => ALL_ROUTES.filter((r) => r.key !== 'library' || libraries.supported), [libraries.supported]);
   const [view, setView] = useState<ViewKey>(() => (ROUTES.some((r) => r.key === startView) ? (startView as ViewKey) : 'chat'));
+  const [noteToOpen, setNoteToOpen] = useState<string | null>(null); // a note the Library's search found
   const [chatsOpen, setChatsOpen] = useState(false);
   const [shared, setShared] = useState<Incoming | null>(null);     // arrived from another app
   const [incoming, setIncoming] = useState<Incoming | null>(null); // handed to the message box
@@ -42,7 +47,9 @@ export function Shell() {
   const wide = width >= 900;
   // On the phone, Back from Memory, Notes or Settings goes to the chat instead of leaving the app.
   const toChat = useCallback(() => setView('chat'), []);
-  useBackCloses(!wide && view !== 'chat' && !chatsOpen, toChat);
+  // Not switched off while the menu is open (the menu handles Back itself then): switching it back on would put it
+  // ahead of a page's own Back, and Back in the middle of a quiz would jump to the chat.
+  useBackCloses(!wide && view !== 'chat', toChat);
   const menu = wide ? undefined : (
     <IconButton icon="menu" onPress={() => { tap(); setChatsOpen(true); }} accessibilityLabel="Menu" />
   );
@@ -114,8 +121,17 @@ export function Shell() {
   const content =
     view === 'chat' ? <ChatView onOpenSettings={() => setView('settings')} incoming={incoming} onIncomingTaken={takeIncoming} talkRequest={talkRequest} />
       : view === 'memory' ? <MemoryView onStartInterview={() => setView('chat')} inBar={!wide} />
-        : view === 'notes' ? <NotesView inBar={!wide} />
-          : <SettingsView inBar={!wide} />;
+        : view === 'notes' ? <NotesView inBar={!wide} open={noteToOpen} onOpened={() => setNoteToOpen(null)} />
+          : view === 'library' ? (
+            <LibraryView
+              inBar={!wide}
+              onOpenChat={() => setView('chat')}
+              onOpenNote={(id) => { setNoteToOpen(id); setView('notes'); }}
+              onOpenMemory={() => setView('memory')}
+              onOpenSettings={() => setView('settings')}
+            />
+          )
+            : <SettingsView inBar={!wide} onOpenLibrary={libraries.supported ? () => setView('library') : undefined} />;
 
   const startChat = () => {
     tap();
@@ -203,12 +219,14 @@ export function Shell() {
               <Image source={require('../../assets/icon.png')} style={styles.brandIcon} />
               <Text variant="titleLarge" style={[styles.flex, styles.brandText]}>{APP_NAME}</Text>
             </View>
-            {/* The four places as tiles, with what's in them, above the chats: quicker to reach than a list at the bottom. */}
+            {/* The places as tiles, with what's in them, above the chats: quicker to reach than a list at the bottom. */}
             <View style={styles.tiles}>
               {ROUTES.map((r) => {
                 const on = view === r.key;
-                const count = r.key === 'memory' ? `${memories.filter((m) => !m.until).length} facts`
-                  : r.key === 'notes' ? `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}` : '';
+                const facts = memories.filter((m) => !m.until).length;
+                const count = r.key === 'memory' ? `${facts} ${facts === 1 ? 'fact' : 'facts'}`
+                  : r.key === 'notes' ? `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`
+                    : r.key === 'library' ? `${libraries.books.length} ${libraries.books.length === 1 ? 'file' : 'files'}` : '';
                 return (
                   <Pressable
                     key={r.key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => go(r.key)}
@@ -218,7 +236,7 @@ export function Shell() {
                     }]}
                   >
                     <Icon source={on ? r.focusedIcon : r.unfocusedIcon} size={22} color={on ? theme.colors.onSecondaryContainer : theme.colors.primary} />
-                    <Text variant="labelMedium" numberOfLines={1} style={styles.tileText}>{r.title}</Text>
+                    <Text variant="labelMedium" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={styles.tileText}>{r.title}</Text>
                     {!!count && <Text variant="labelSmall" numberOfLines={1} style={{ color: theme.colors.onSurfaceVariant }}>{count}</Text>}
                   </Pressable>
                 );
@@ -260,8 +278,9 @@ const styles = StyleSheet.create({
   sheet: { width: '84%', maxWidth: 360 },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 10 },
   pageBar: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 60, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
-  tiles: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 10 },
-  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 8, paddingHorizontal: 2, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
-  tileText: { fontFamily: FONT.medium },
+  // Five tiles share a phone's width, so they keep every pixel for their names: "Settings" has to fit at 360 wide.
+  tiles: { flexDirection: 'row', gap: 4, paddingHorizontal: 8, paddingBottom: 10 },
+  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 8, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  tileText: { fontFamily: FONT.medium, letterSpacing: 0 },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
 });

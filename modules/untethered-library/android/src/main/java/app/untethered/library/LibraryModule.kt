@@ -1,12 +1,14 @@
 package app.untethered.library
 
 import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -18,6 +20,24 @@ import org.kiwix.libzim.Query
 import org.kiwix.libzim.Searcher
 import org.kiwix.libzim.SuggestionSearcher
 import java.io.File
+import java.io.InputStream
+import java.util.UUID
+
+/**
+ * What kind of file each ending is, so Android offers the apps that read it. Saved web pages aren't here: a browser
+ * could fetch things from the internet for one.
+ */
+private val OPEN_AS = mapOf(
+  "pdf" to "application/pdf", "epub" to "application/epub+zip", "txt" to "text/plain", "text" to "text/plain",
+  "md" to "text/markdown", "markdown" to "text/markdown",
+)
+
+/** Hands out one library file at a time, read-only, to the app the person opens it with (see "openFile"). */
+class LibraryOpenProvider : FileProvider()
+
+/** What Aislet calls a file while it's being copied into the library folder: ".aislet-<id>.tmp". */
+private const val TEMP_START = ".aislet-"
+private const val TEMP_END = ".tmp"
 
 /**
  * Offline libraries on this phone: Kiwix .zim files, opened with Kiwix's own reader, and the person's own
@@ -56,6 +76,39 @@ class LibraryModule : Module() {
 
   // Android 11+ asks for "All files access"; older versions would need a permission this app doesn't request.
   private fun hasAccess(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+
+  /** Whether two files hold exactly the same bytes (so a file picked twice is one file, and a changed one isn't). */
+  private fun sameBytes(a: File, b: File): Boolean {
+    if (a.length() != b.length()) return false
+    fun fill(s: InputStream, into: ByteArray): Int {
+      var got = 0
+      while (got < into.size) {
+        val n = s.read(into, got, into.size - got)
+        if (n < 0) break
+        got += n
+      }
+      return got
+    }
+    val p = ByteArray(1 shl 16)
+    val q = ByteArray(1 shl 16)
+    return a.inputStream().use { x ->
+      b.inputStream().use { y ->
+        var same = true
+        var more = true
+        while (same && more) {
+          val n = fill(x, p)
+          same = n == fill(y, q)
+          var i = 0
+          while (same && i < n) {
+            if (p[i] != q[i]) same = false
+            i++
+          }
+          more = n == p.size
+        }
+        same
+      }
+    }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("UntetheredLibrary")
@@ -122,11 +175,45 @@ class LibraryModule : Module() {
     }
 
     /** Passages that match a search, best first. */
-    AsyncFunction("filesSearch") Coroutine { query: String, limit: Int ->
-      withContext(Dispatchers.IO) { files.search(query, limit.coerceIn(1, 20)) }
+    AsyncFunction("filesSearch") Coroutine { query: String, limit: Int, title: String ->
+      withContext(Dispatchers.IO) { files.search(query, limit.coerceIn(1, 20), title) }
+    }
+
+    /** A few passages picked at random, for "Quiz me"; from one file when its title is given. */
+    AsyncFunction("filesSample") Coroutine { limit: Int, title: String ->
+      withContext(Dispatchers.IO) { files.sample(limit.coerceIn(1, 20), title) }
     }
 
     /** .zim files in these folders, up to three levels down. */
+    // One of your own files in reading order, a page of passages at a time (the reader). Missing before 1.3.0.
+    AsyncFunction("filesRead") Coroutine { path: String, start: Int, limit: Int, at: Int ->
+      withContext(Dispatchers.IO) { files.read(path, start.coerceAtLeast(0), limit.coerceIn(1, 60), at.toLong()) }
+    }
+
+    // Opens one of the library's own files in the app the person reads that kind of file with. That app may only
+    // read it, and only this one file. Missing before 1.3.0.
+    AsyncFunction("openFile") Coroutine { path: String ->
+      withContext(Dispatchers.IO) {
+        val file = File(path)
+        if (!files.has(path) || !file.isFile) throw IllegalStateException("That file isn't in your library any more.")
+        val kind = OPEN_AS[file.extension.lowercase()]
+          ?: throw IllegalStateException("This kind of file is read in Aislet, not handed to another app.")
+        val uri = try {
+          FileProvider.getUriForFile(context, "${context.packageName}.library.open", file)
+        } catch (e: IllegalArgumentException) {
+          throw IllegalStateException("Aislet can't hand over files from that folder. Open it with your Files app instead.")
+        }
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, kind)
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+          val from = appContext.currentActivity
+          if (from != null) from.startActivity(view) else context.startActivity(view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: ActivityNotFoundException) {
+          throw IllegalStateException("No app on this phone opens this kind of file. Install a reader app, then try again.")
+        }
+      }
+    }
+
     AsyncFunction("find") { dirs: List<String> ->
       val own = context.getExternalFilesDir(null)?.absolutePath
       val allowed = if (hasAccess()) dirs else dirs.filter { own != null && it.startsWith(own) }
@@ -263,6 +350,45 @@ class LibraryModule : Module() {
         if (!source.delete()) throw IllegalStateException(leftBehind)
       }
       dest.absolutePath
+    }
+
+    /**
+     * Put a copy of a file the person picked (the picker's copy in the app's cache) into the library folder under its
+     * own name. The original stays wherever it was; only the cache copy is cleared away. Nothing but a file inside
+     * the app's own cache is accepted, so this can never be pointed at a file of the person's, and nothing already
+     * in the library folder is written over.
+     */
+    AsyncFunction("add") Coroutine { from: String, toDir: String, name: String ->
+      withContext(Dispatchers.IO) { // a big file takes a while to copy: not on the queue every other function shares
+        val source = File(from).canonicalFile
+        if (!source.isFile || !source.path.startsWith(context.cacheDir.canonicalPath + File.separator)) {
+          throw IllegalStateException("That file couldn't be read. Pick it again.")
+        }
+        try {
+          val clean = name.substringAfterLast('/').substringAfterLast('\\').trim().trimStart('.').ifEmpty { source.name }
+          val dir = File(toDir).apply { mkdirs() }
+          val dest = File(dir, clean)
+          if (dest.exists()) {
+            if (sameBytes(dest, source)) return@withContext dest.absolutePath // already added
+            throw IllegalStateException("A different file called $clean is already in your library.")
+          }
+          // Copied under a name of Aislet's own (files starting with a dot aren't read as library files), then
+          // renamed. A copy that was cut short, by the app being closed say, is cleared away the next day.
+          val old = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+          dir.listFiles { f -> f.name.startsWith(TEMP_START) && f.name.endsWith(TEMP_END) && f.lastModified() < old }?.forEach { it.delete() }
+          val partial = File(dir, "$TEMP_START${UUID.randomUUID()}$TEMP_END")
+          try {
+            source.inputStream().use { input -> partial.outputStream().use { input.copyTo(it, 1 shl 20) } }
+            if (partial.length() != source.length() || !partial.renameTo(dest)) throw IllegalStateException("The copy didn't finish.")
+          } catch (e: Exception) {
+            partial.delete()
+            throw IllegalStateException("$clean couldn't be added. Check there's enough space, then try again.")
+          }
+          dest.absolutePath
+        } finally {
+          source.delete()
+        }
+      }
     }
 
     /** Delete a library file. */

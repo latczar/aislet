@@ -9,6 +9,7 @@ import {
 import { type NotificationAnswer, configureQuestions, questionSupported, takeAnswers, takeAsked } from './dailyQuestion';
 import { actionsFor, actionsSupported, cardOnlyMessages, eventsOnDayAsked, missingCard, withCard } from './deviceActions';
 import { nextQuestions, parseTime, questionId } from './questions';
+import { type QuizQuestion, REVISIT_TITLE, notePassages, parseQuiz, quizMessages, withMiss, withoutMiss, worthAsking } from './quiz';
 import { type WebHit, needsWeb, searchWeb, webQuery } from './webSearch';
 import { messagesSupported, readMessages } from './messages';
 import { engine as localEngine } from './engine';
@@ -17,7 +18,7 @@ import type { Engine, EngineStatus } from './engine/types';
 import { HubError, type HubInfo, type HubTarget, STALE_PC_KEY, hubPing, hubRequest, hubSync, isLinkKey, localHub, normaliseAddress, pairWith } from './hub';
 import { findOurLaptop } from './discover';
 import {
-  type FileList, KIWIX_FOLDER, LIBRARY_FOLDER, OLD_LIBRARY_FOLDER, type LibraryBook, type LibraryHit, type LibraryPage, OTHER_FOLDERS,
+  FILE_TYPES, type FileList, KIWIX_FOLDER, LIBRARY_FOLDER, OLD_LIBRARY_FOLDER, type LibraryBook, type LibraryHit, type LibraryPage, OTHER_FOLDERS,
   libraryCandidates, overviewTitles, searchQuery, titleQueries,
 } from './library';
 import { fileLibrary, nativeLibrary } from './libraryNative';
@@ -140,6 +141,19 @@ interface Store {
   moveLibraries(): Promise<string>;         // moves .zim files found elsewhere into Aislet; returns a summary
   removeLibrary(path: string): Promise<void>;
   openLibraryFolder: (() => Promise<void>) | null; // the PC shows the folder; null on a phone
+  /** The Library page's search: passages in your libraries that hold these words, best first (one library, or all). */
+  findInLibrary(text: string, book?: string): Promise<LibraryHit[]>;
+  /** A new chat that answers this question from these passages and names the source. */
+  askLibrary(question: string, hits: LibraryHit[]): Promise<void>;
+  /** Quiz me: passages to ask about, in a random order: from your files (one, or all) and, with no file named, your notes. */
+  quizPassages(book?: string): Promise<LibraryHit[]>;
+  /** Quiz me: one question made from a passage by the AI in use, or null when the passage gave nothing worth asking. */
+  quizQuestion(passage: LibraryHit): Promise<QuizQuestion | null>;
+  /** Quiz me: keep a question you missed in the one note it keeps (REVISIT_TITLE), or take out one you now know. */
+  quizMissed(question: QuizQuestion): Promise<void>;
+  quizLearnt(question: string): Promise<void>;
+  /** Phone: copy picked files into the library folder (the originals stay where they are). Null where it can't. */
+  addLibraryFiles: ((picked: { name: string; uri: string }[]) => Promise<string>) | null;
   snapshot(): Backup;                    // memory, notes, name and instructions, for a backup
   restore(backup: Backup): Promise<string>; // adds anything new from a backup; returns a summary
 }
@@ -183,6 +197,12 @@ function withAttachments(text: string, a?: Attachments): Message {
   };
 }
 
+/** What the phone's own code said went wrong, without the wrapping Expo puts round it ("Call to function … Caused by: …Exception: "). */
+export function nativeReason(e: unknown): string {
+  const message = (e as Error)?.message ?? '';
+  return message.split('Caused by:').pop()?.replace(/^\s*[\w.$]+(Exception|Error):\s*/, '').trim() || "That didn't work. Try again.";
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [startView, setStartView] = useState('chat');
@@ -212,6 +232,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     supported: !!fileLibrary, access: !nativeLibrary, books: [], elsewhere: [], folder: '', skipped: 0, reading: false, lostAccess: false,
   });
   const readingFiles = useRef(false);
+  const readAgain = useRef(false); // a file was added while others were being read
+  const revisiting = useRef<Promise<void>>(Promise.resolve()); // the last change to the quiz's note, so they go in turn
   const librariesRef = useRef(libraries);
   librariesRef.current = libraries;
   notesRef.current = notes;
@@ -439,11 +461,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setStatus(s);
     setPhoneReady(s.ready && active === localEngine && Platform.OS !== 'web');
     if (connected) syncNow();
-    if (s.ready && active === localEngine && localEngine.warm) {
+    if (s.ready && active === localEngine && localEngine.warm && (Platform.OS !== 'web' || !busyRef.current)) {
       // Load the model and read a new chat's system message ahead. With a chat open, the phone does that only before
       // it has read the chat (just after loading), as reading it ahead mid-chat would replace that chat's reading.
       const open = !!chatRef.current?.messages.length;
       localEngine.warm(settingsRef.current.modelId, newChatSystem('phone'), open).catch(() => undefined);
+    } else if (s.ready && active !== localEngine && !busyRef.current) {
+      // The laptop's AI: have Ollama load the model now, so the first reply doesn't wait for it.
+      active.warm?.(settingsRef.current.modelId).catch(() => undefined);
     }
   }, [hubTarget, pickEngine, syncNow, refindLaptop]);
   checkRef.current = checkStatus;
@@ -526,11 +551,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (access && !seen && list.books.length + kiwix.books.length > 0) save(KEYS.librariesSeen, true).catch(() => undefined);
     // New or changed files are read in the background, one pass at a time; the list shows them meanwhile.
     const toRead = settingsRef.current.useLibraries && list.books.some((b) => b.pending);
+    // A file that arrives while others are being read isn't in that pass: note it, and it's read straight after.
+    if (toRead && readingFiles.current) readAgain.current = true;
     if (!toRead || readingFiles.current) return show(list, readingFiles.current);
     show(list, true);
     readingFiles.current = true;
     try {
-      show(await files.index(), false);
+      let read = await files.index();
+      for (let passes = 0; readAgain.current && passes < 5; passes++) {
+        readAgain.current = false;
+        read = await files.index();
+      }
+      show(read, false);
     } catch (e) {
       show(list, false, (e as Error).message);
     } finally {
@@ -552,7 +584,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         await nativeLibrary.move(f.path, folder);
         moved++;
       } catch (e) {
-        problems.push((e as Error).message);
+        problems.push(nativeReason(e));
       }
     }
     await refreshLibraries();
@@ -563,6 +595,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const removeLibrary = useCallback(async (path: string) => {
     await nativeLibrary?.remove(path);
     await refreshLibraries();
+  }, [refreshLibraries]);
+
+  /** Phone: put a copy of each picked file in the library folder, then read the new ones. Says what was added. */
+  const addLibraryFiles = useCallback(async (picked: { name: string; uri: string }[]): Promise<string> => {
+    const lib = nativeLibrary;
+    if (!lib?.add) throw new Error("This version can't add files itself. Put them in the library folder with your Files app.");
+    const folder = `${lib.storage()}/${LIBRARY_FOLDER}`;
+    let added = 0;
+    const problems: string[] = [];
+    for (const f of picked) {
+      const ext = f.name.includes('.') ? f.name.split('.').pop()!.toLowerCase() : '';
+      if (!FILE_TYPES.includes(ext)) {
+        problems.push(ext === 'zim'
+          ? `${f.name} is a Kiwix library, which is too big to copy. Move it into ${LIBRARY_FOLDER} with your Files app.`
+          : `${f.name} wasn't added: Aislet reads PDFs, ebooks (EPUB), text, Markdown and web pages.`);
+        continue;
+      }
+      try {
+        await lib.add(decodeURIComponent(f.uri.replace(/^file:\/\//, '')), folder, f.name);
+        added++;
+      } catch (e) {
+        problems.push(nativeReason(e));
+      }
+    }
+    await refreshLibraries();
+    const done = added ? `Added ${added} ${added === 1 ? 'file' : 'files'}.` : '';
+    if (problems.length) {
+      throw new Error([done, problems[0], problems.length > 1 ? `${problems.length - 1} more had a problem.` : ''].filter(Boolean).join(' '));
+    }
+    return done || 'Nothing was added.';
   }, [refreshLibraries]);
 
   /** How a library's matches are used: straight away ('always'), offered after the reply ('ask'), or not at all. */
@@ -605,6 +667,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ? candidates.map((c, i) => ({ ...c, score: similarity(vec, vectors[i]) })).filter((c) => c.score >= 0.55)
       : candidates.filter((c) => (c.match ?? 0) >= 0.6);
     return scored.sort((a, b) => b.score - a.score).slice(0, 3);
+  }, []);
+
+  /**
+   * The Library page's search: passages that hold the words typed, best first, from every library that can be
+   * searched (or just one). Nothing is judged or left out for being a weak match, as the person is looking for it,
+   * and "Never suggest" doesn't apply: that's about offers in a chat.
+   */
+  const findInLibrary = useCallback(async (text: string, book?: string): Promise<LibraryHit[]> => {
+    const books = librariesRef.current.books.filter((b) => b.searchable && !b.problem && (!book || b.title === book));
+    const query = searchQuery(text);
+    if (!books.length || !query) return [];
+    const lib = nativeLibrary;
+    const zims = books.filter((b) => b.format === 'zim').map((b) => b.path);
+    const kiwix = async (): Promise<LibraryPage[]> => {
+      if (!lib || !zims.length) return [];
+      const titled = overviewTitles(query, await lib.titles(zims, titleQueries(query), 3).catch(() => []));
+      const overviews = await Promise.all(titled.map(async (t) => ({ ...t, rank: 0, html: await lib.read(t.book, t.path, 60000).catch(() => '') })));
+      return [...overviews, ...(await lib.search(zims, query, 8, 60000).catch(() => []))];
+    };
+    const mine = new Set(books.filter((b) => b.format !== 'zim').map((b) => b.title));
+    const own = async (): Promise<LibraryPage[]> =>
+      fileLibrary && mine.size ? (await fileLibrary.search(query, 20, book ?? '')).filter((p) => mine.has(p.bookTitle)) : [];
+    const [kiwixPages, ownPages] = await Promise.all([kiwix(), own()]);
+    return libraryCandidates(text, [...kiwixPages, ...ownPages], 12).filter((h) => (h.match ?? 0) > 0);
   }, []);
 
   useEffect(() => {
@@ -1273,6 +1359,72 @@ ${interviewPrompt(s.name)}` : prompt };
     await run(base, web ? { ...message, web: true } : message);
   }, [run]);
 
+  /** From the Library page: a new chat that answers the question from the passages found there. */
+  const askLibrary = useCallback(async (question: string, hits: LibraryHit[]) => {
+    const t = question.trim();
+    if (busyRef.current || !t || !hits.length) return;
+    const now = Date.now();
+    setNoted({});
+    setFound({});
+    await run({ id: newId(), title: titleFrom(t), created: now, updated: now, messages: [] }, withAttachments(t), { library: hits.slice(0, 3) });
+  }, [run]);
+
+  // ---- Quiz me: questions from your own files and notes (src/quiz.ts) ----
+
+  const quizPassages = useCallback(async (book?: string): Promise<LibraryHit[]> => {
+    const own = librariesRef.current.books.some((b) => b.format !== 'zim' && b.searchable && !b.problem && (!book || b.title === book));
+    const pages = own && fileLibrary?.sample ? await fileLibrary.sample(20, book ?? '').catch(() => []) : [];
+    const files: LibraryHit[] = pages.filter((p) => worthAsking(p.text ?? ''))
+      .map((p) => ({ book: p.bookTitle, title: p.title, text: p.text ?? '', score: 0 }));
+    const mixed = [...files, ...(book ? [] : notePassages(notesRef.current))];
+    for (let i = mixed.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [mixed[i], mixed[j]] = [mixed[j], mixed[i]];
+    }
+    return mixed.slice(0, 12);
+  }, []);
+
+  const quizQuestion = useCallback(async (passage: LibraryHit): Promise<QuizQuestion | null> => {
+    // A reply is being written, and the AI does one thing at a time: wait for it (up to a minute) rather than
+    // pass the passage over, which would use up the quiz's passages for nothing.
+    for (let waits = 0; busyRef.current && waits < 40; waits++) await new Promise((r) => setTimeout(r, 1500));
+    if (busyRef.current) return null;
+    // Why a passage gave no question is logged without any of its words: the passage is the person's own.
+    let reply = '';
+    try {
+      reply = await engineRef.current.json(quizMessages(passage), settingsRef.current.modelId, 220);
+    } catch (e) {
+      console.log(`[ember] quiz: the model gave an error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+      return null;
+    }
+    const made = parseQuiz(reply, passage);
+    if (!made) console.log(`[ember] quiz: no question from a reply of ${reply.length} characters`);
+    return made;
+  }, []);
+
+  /** The quiz keeps one note and nothing else: a missed question is a line in it, and the note goes when it's empty. */
+  const revisit = useCallback((change: (text: string) => string) => {
+    // One change at a time, each from the note as the last one left it. A phone and a laptop can each have made the
+    // note before they synced: the copies are read as one and folded into the first.
+    const next = revisiting.current.catch(() => undefined).then(async () => {
+      const [note, ...copies] = notesRef.current.filter((n) => n.title === REVISIT_TITLE);
+      const before = [note, ...copies].filter(Boolean).map((n) => n.text).join('\n');
+      const text = change(before);
+      if (text === before && !copies.length) return;
+      for (const copy of copies) await deleteNote(copy.id);
+      if (text) await saveNote({ id: note?.id, title: REVISIT_TITLE, text });
+      else if (note) await deleteNote(note.id);
+    });
+    revisiting.current = next;
+    return next;
+  }, [saveNote, deleteNote]);
+
+  const quizMissed = useCallback(
+    (q: QuizQuestion) => revisit((text) => withMiss(text, { question: q.question, answer: q.options[q.answer], source: q.source })),
+    [revisit],
+  );
+  const quizLearnt = useCallback((question: string) => revisit((text) => withoutMiss(text, question)), [revisit]);
+
   const regenerate = useCallback(async () => {
     const c = chatRef.current;
     if (busyRef.current || !c) return;
@@ -1467,6 +1619,8 @@ ${interviewPrompt(s.name)}` : prompt };
     undoLearnt, found, answerFromLibrary, dismissFound, setLibraryChoice,
     send, regenerate, resend, startInterview, askQuestion, setDailyQuestion, stop, exportData, importData, snapshot, restore,
     libraries, refreshLibraries, allowLibraries, moveLibraries, removeLibrary, openLibraryFolder: fileLibrary?.openFolder ?? null,
+    findInLibrary, askLibrary, addLibraryFiles: nativeLibrary?.add ? addLibraryFiles : null,
+    quizPassages, quizQuestion, quizMissed, quizLearnt,
   };
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

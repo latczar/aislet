@@ -25,5 +25,26 @@ export async function pickDocument(): Promise<{ name: string; uri: string } | nu
   return { name: result.assets[0].name, uri: result.assets[0].uri };
 }
 
+/** Any files, several at once, for the library. The picker copies them into the app's cache. */
+export async function pickFiles(): Promise<{ name: string; uri: string }[]> {
+  const result = await DocumentPicker.getDocumentAsync({ type: '*/*', multiple: true, copyToCacheDirectory: true });
+  if (result.canceled || !result.assets?.length) return [];
+  return result.assets.map((a) => ({ name: a.name, uri: a.uri }));
+}
+
+/**
+ * Clear away the picker's copy of a file once it's been dealt with, added or not, so the cache doesn't fill up.
+ * Only ever a copy in the app's own cache: anything else is left alone, as Aislet never deletes a file of yours.
+ */
+export function discardPicked(uri: string) {
+  try {
+    if (!uri.startsWith('file://') || !uri.includes('/cache/DocumentPicker/')) return;
+    const copy = new File(uri);
+    if (copy.exists) copy.delete();
+  } catch {
+    // already gone, or not ours to clear: nothing to do
+  }
+}
+
 export const readText = (uri: string) => new File(uri).text();
 export const readBase64 = (uri: string) => new File(uri).base64();

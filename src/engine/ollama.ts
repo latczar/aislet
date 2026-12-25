@@ -50,7 +50,9 @@ const KEEP_ALIVE: Record<Performance, string> = { cool: '1m', balanced: '5m', ma
 export function createOllamaEngine({ send, where, label }: Options): Engine {
   let controller: AbortController | null = null;
   let keepAlive = KEEP_ALIVE.balanced;
+  let cool = false;
   let model = CHAT_MODEL;
+  let warmed = 0; // when the model was last loaded ahead
 
   async function post(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<HubReply> {
     let res: HubReply;
@@ -99,6 +101,23 @@ export function createOllamaEngine({ send, where, label }: Options): Engine {
 
     configure(opts) {
       keepAlive = KEEP_ALIVE[opts.performance] ?? KEEP_ALIVE.balanced;
+      cool = opts.performance === 'cool';
+    },
+
+    // Load the chat model, and the small one that judges meaning, before the first message. After the laptop has
+    // started, or once Ollama has put the model away, loading takes from a few seconds to a couple of minutes, and
+    // without this the first reply waits for all of it. A chat with no messages loads the model and writes nothing.
+    // The context size is chat's, or Ollama would load the model twice. Not in Cool, which is there to free the GPU.
+    async warm() {
+      if (cool || Date.now() - warmed < 4 * 60_000) return;
+      warmed = Date.now();
+      await Promise.all([
+        // If the model couldn't be loaded, the next check tries again. The embedding model is optional: without it
+        // there's nothing to warm, and that mustn't make this run at every check.
+        post('/api/chat', { model, messages: [], stream: false, think: false, keep_alive: keepAlive, options: { num_ctx: 8192 } })
+          .then((r) => r.text()).catch(() => { warmed = 0; }),
+        post('/api/embed', { model: EMBED_MODEL, input: ['search_query: hello'], keep_alive: keepAlive }).then((r) => r.text()).catch(() => undefined),
+      ]);
     },
 
     async chat(messages, _modelId, onToken, maxTokens = 1024) {

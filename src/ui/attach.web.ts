@@ -24,5 +24,14 @@ export async function pickDocument(): Promise<{ name: string; uri: string } | nu
   return { name: result.assets[0].name, uri: result.assets[0].uri };
 }
 
+/** The PC adds to its library through the library folder, so nothing is picked here. */
+export async function pickFiles(): Promise<{ name: string; uri: string }[]> {
+  return [];
+}
+
+export function discardPicked(_uri: string) {
+  // nothing is copied on the PC
+}
+
 export const readText = async (uri: string) => (await fetch(uri)).text();
 export const readBase64 = async (uri: string) => toBase64(await (await fetch(uri)).blob());

@@ -147,7 +147,37 @@ s, b = req("POST", "/api/library/books", b"{}"); check("library needs credential
 s, plain, raw = phone("POST", "/api/library/books", b"{}"); check("phone can't list the laptop's files", s == 403, s)
 s, plain, raw = phone("POST", "/api/library/search", json.dumps({"query": "rent"}).encode()); check("phone can't search the laptop's files", s == 403, s)
 s, plain, raw = phone("POST", "/api/library/open", b"{}"); check("phone can't open folders on the laptop", s == 403, s)
+s, plain, raw = phone("POST", "/api/library/sample", b'{"limit": 3}'); check("phone can't be handed passages from the laptop's files", s == 403, s)
+s, b = req("POST", "/api/library/sample", b'{"limit": 3}'); check("passages need credentials", s == 401, s)
+s, b = req("POST", "/api/library/sample", b'{"limit": 3}', headers={"X-Key": TOKEN}); check("PC is handed passages for Quiz me", s == 200 and "pages" in json.loads(b), s)
+for bad in (b'{"limit": 0}', b'{"limit": 21}', b'{"limit": "3"}', b'{"limit": true}', b'{"limit": 3, "book": 5}', b"[]", b"not json",
+            json.dumps({"limit": 3, "book": "x" * 501}).encode()):
+    s, b = req("POST", "/api/library/sample", bad, headers={"X-Key": TOKEN}); check(f"bad passage request refused: {bad[:24]!r}", s == 400, s)
 s, b = req("POST", "/api/library/books", b"{}", headers={"X-Key": TOKEN}); check("PC lists its library", s == 200 and "books" in json.loads(b), s)
+# ---- The reader: only the laptop's window reads a file, and only a file in the library is ever opened ----
+s, plain, raw = phone("POST", "/api/library/read", json.dumps({"book": "x"}).encode()); check("phone can't read the laptop's files", s == 403, s)
+s, plain, raw = phone("POST", "/api/library/open-file", json.dumps({"book": "x"}).encode()); check("phone can't open files on the laptop", s == 403, s)
+s, b = req("POST", "/api/library/read", json.dumps({"book": "x"}).encode()); check("reading a file needs credentials", s == 401, s)
+s, b = req("POST", "/api/library/open-file", json.dumps({"book": "x"}).encode()); check("opening a file needs credentials", s == 401, s)
+s, b = req("POST", "/api/library/read", json.dumps({"book": "C:/nowhere/nothing.txt", "start": 0, "limit": 5}).encode(), headers={"X-Key": TOKEN})
+check("a file that isn't in the library reads as nothing", s == 200 and json.loads(b) == {"pages": [], "start": 0, "total": 0}, s)
+for bad in (b"{}", b'{"book": 5}', b'{"book": ""}', b'{"book": "x", "limit": 0}', b'{"book": "x", "limit": 61}', b'{"book": "x", "start": -1}',
+            b'{"book": "x", "start": "0"}', b'{"book": "x", "at": true}', b'{"book": "x", "at": -4}', b"[]", b"not json",
+            json.dumps({"book": "x" * 2001}).encode()):
+    s, b = req("POST", "/api/library/read", bad, headers={"X-Key": TOKEN}); check(f"bad read request refused: {bad[:28]!r}", s == 400, s)
+for outside in ("C:/Windows/System32/calc.exe", "C:\\Windows\\notepad.exe", "/bin/sh", "../../hub.json", sys.argv[1], sys.argv[0]):
+    s, b = req("POST", "/api/library/open-file", json.dumps({"book": outside}).encode(), headers={"X-Key": TOKEN})
+    check(f"a file outside the library is never opened: {outside[-24:]!r}", s == 400, s)
+for bad in (b"{}", b'{"book": 5}', b'{"book": ""}', b"[]", b"not json", json.dumps({"book": "x" * 2001}).encode()):
+    s, b = req("POST", "/api/library/open-file", bad, headers={"X-Key": TOKEN}); check(f"bad open request refused: {bad[:24]!r}", s == 400, s)
+readable = [k for k in json.loads(req("POST", "/api/library/index", b"{}", headers={"X-Key": TOKEN})[1]).get("books", []) if k.get("searchable")]
+for page in [k for k in readable if k.get("format") == "html"][:1]:
+    s, b = req("POST", "/api/library/open-file", json.dumps({"book": page["path"]}).encode(), headers={"X-Key": TOKEN})
+    check("a saved web page is never handed to a browser", s == 400, s)
+if readable:
+    s, b = req("POST", "/api/library/read", json.dumps({"book": readable[0]["path"], "start": 0, "limit": 5}).encode(), headers={"X-Key": TOKEN})
+    got = json.loads(b) if s == 200 else {}
+    check("PC reads one of its own files in order", s == 200 and got.get("total", 0) >= len(got.get("pages", [])) > 0 and [p["rank"] for p in got["pages"]] == list(range(len(got["pages"]))), s)
 s, b = req("GET", "/api/library/books", headers={"X-Key": TOKEN}); check("library only answers POST", s == 404, s)
 for bad in (b'{"query": 5}', b'{"query": "x", "limit": 500}', b'{"query": "x", "limit": true}', b"[]", b"not json",
             json.dumps({"query": "x" * 600}).encode()):
@@ -161,6 +191,10 @@ for bad in (b'{"query": 5}', b'{"query": "   "}', b"[]", b"not json", json.dumps
 s, b = req("GET", "/api/search?q=x", headers={"X-Key": TOKEN}); check("web search only answers POST", s == 404, s)
 odd = json.dumps({"query": '" OR * NEAR(rent) -x'}).encode()
 s, b = req("POST", "/api/library/search", odd, headers={"X-Key": TOKEN}); check("search syntax in a question is harmless", s == 200, s)
+s, b = req("POST", "/api/library/search", json.dumps({"query": "rent", "book": '" OR 1=1 --'}).encode(), headers={"X-Key": TOKEN})
+check("a search inside one file takes its name as a name", s == 200 and json.loads(b).get("pages") == [], s)
+for bad in [b'{"query": "rent", "book": 5}', b'{"query": "rent", "book": ["a"]}', json.dumps({"query": "rent", "book": "a" * 600}).encode()]:
+    s, b = req("POST", "/api/library/search", bad, headers={"X-Key": TOKEN}); check(f"bad file name in a search refused: {bad[:32]!r}", s == 400, s)
 s, b = req("POST", "/api/sync", b"{}", headers={"X-Key": TOKEN, "Origin": "http://evil.example"}); check("cross-site request refused", s == 403, s)
 s, b = req("GET", "/api/hub", headers={"Host": f"evil.example:{PORT}"}); check("fake host name refused", s == 403, s)
 

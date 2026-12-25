@@ -363,6 +363,30 @@ def read_pdf_pages(path: Path) -> list[str]:
 files = library.FileLibrary(DATA_DIR / "library-index.db", [LIBRARY_DIR], read_pdf_pages)
 
 
+def open_file(path: str) -> None:
+    """Open one of the library's own files in the laptop's usual app for it. Only a file the hub has itself read
+    from the library folder is ever opened: any other path is refused."""
+    try:
+        # Asked of the index first: a path that isn't in it is never looked at on the disk or the network.
+        file = Path(path).resolve() if files.has(path) else None
+        known = file is not None and file.is_file() and file.is_relative_to(LIBRARY_DIR.resolve())
+    except (OSError, ValueError):
+        file, known = None, False
+    kind = library.FORMATS.get(file.suffix.lower()) if known and file else None
+    if not kind:
+        raise ValueError("That file isn't in your library any more.")
+    if kind == "html":  # a browser could fetch things from the internet for a saved page
+        raise ValueError("Saved web pages are read in Aislet, not handed to another app.")
+    try:
+        if WINDOWS:
+            os.startfile(str(file))
+        else:
+            subprocess.Popen(["open" if MAC else "xdg-open", str(file)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        raise ValueError(f"Couldn't open the file. It's at {file}") from None
+
+
 def open_folder(folder: Path) -> None:
     """Show the library folder in Explorer, Finder or the file manager, making it first if needed."""
     try:
@@ -829,11 +853,34 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"folder": str(LIBRARY_DIR), **files.index()})
         if path == "/api/library/search":
             data = parse_json(body)
-            query, limit = (data.get("query"), data.get("limit", 8)) if isinstance(data, dict) else (None, None)
+            query, limit, book = (data.get("query"), data.get("limit", 8), data.get("book", "")) if isinstance(data, dict) else (None, None, None)
             if (not isinstance(query, str) or len(query) > 500 or not isinstance(limit, int) or isinstance(limit, bool)
+                    or not 1 <= limit <= 20 or not isinstance(book, str) or len(book) > 500):
+                raise ValueError("Bad request.")
+            return self.send_json({"pages": files.search(query, limit, book)})
+        if path == "/api/library/sample":
+            data = parse_json(body)
+            book, limit = (data.get("book", ""), data.get("limit", 8)) if isinstance(data, dict) else (None, None)
+            if (not isinstance(book, str) or len(book) > 500 or not isinstance(limit, int) or isinstance(limit, bool)
                     or not 1 <= limit <= 20):
                 raise ValueError("Bad request.")
-            return self.send_json({"pages": files.search(query, limit)})
+            return self.send_json({"pages": files.sample(limit, book)})
+        if path == "/api/library/read":
+            data = parse_json(body)
+            book, start, limit, at = ((data.get("book"), data.get("start", 0), data.get("limit", 30), data.get("at", 0))
+                                      if isinstance(data, dict) else (None, None, None, None))
+            if (not isinstance(book, str) or not 0 < len(book) <= 2000
+                    or any(not isinstance(n, int) or isinstance(n, bool) for n in (start, limit, at))
+                    or not 0 <= start <= 10_000_000 or not 1 <= limit <= 60 or not 0 <= at <= 2**53):
+                raise ValueError("Bad request.")
+            return self.send_json(files.read(book, start, limit, at))
+        if path == "/api/library/open-file":
+            data = parse_json(body)
+            book = data.get("book") if isinstance(data, dict) else None
+            if not isinstance(book, str) or not 0 < len(book) <= 2000:
+                raise ValueError("Bad request.")
+            open_file(book)
+            return self.send_json({"ok": True})
         if path == "/api/library/open":
             open_folder(LIBRARY_DIR)
             return self.send_json({"ok": True})

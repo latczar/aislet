@@ -62,7 +62,10 @@ To link them, open Settings → Home on both, tap **Scan the laptop's code** on 
 - Searches your notes when it answers, and follows your own instructions and preferred answer length. Save any answer to Notes with one tap.
 
 **Answers from offline libraries**
-- Put your own PDFs, ebooks (EPUB), text, Markdown or saved web pages in the library folder: `Aislet/Libraries` on your phone, or `Documents/Aislet/Libraries` on your computer. By default Aislet answers straight away, then offers what your files found ("Found in Car manual · Answer from it"); answering from it names the file and page or chapter. In Settings → Libraries you can have strong matches used straight away instead, or choose per library.
+- **The Library page** lists your own files and offline libraries. Search inside them (your notes, chats and memory are searched at the same time), tap a passage to read it, and tap Ask to have Aislet answer from what was found and name the file. Tap a file for a look inside it.
+- **Read** any of your own files from start to finish: its words as plain text, in three sizes, with your place kept. **Open in another app** shows it with its own layout and pictures in your reader app, which can only read that one file.
+- **Quiz me** asks five quick questions from your own files and notes, offline, and shows which file each answer is from. The ones you miss go in one short note ("Quiz: to revisit") and leave it when you get them right. Nothing else is stored.
+- Add your own PDFs, ebooks (EPUB), text, Markdown or saved web pages: on your phone with Add files on the Library page (a copy goes in `Aislet/Libraries`, and the original stays where it is), or on your computer by putting them in `Documents/Aislet/Libraries`. By default Aislet answers straight away, then offers what your files found ("Found in Car manual · Answer from it"); answering from it names the file and page or chapter. In Settings → Libraries you can have strong matches used straight away instead, or choose per library.
 - Aislet only reads your files. It never changes, moves or deletes them, and it reads each one once, again only when it changes.
 - On Android, it also searches Kiwix libraries (.zim files) such as Wikipedia, and moves the ones you already have in Kiwix into Aislet, without copying them.
 

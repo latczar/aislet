@@ -60,6 +60,13 @@ const LIBRARY = [{
   book: 'Garden handbook', title: 'Tomatoes', score: 1,
   text: 'Pinch out the side shoots of cordon tomatoes once a week, when they are about 2 to 3 cm long. Bush tomatoes do not need pinching out.',
 }];
+// Three short passages from one file, as the Library page's "Ask" sends them. The answer once named a source from
+// the prompt's own example instead of this file.
+const MANUAL = [
+  { book: 'Kettle manual', title: 'Descaling', score: 1, text: '## Descaling\nDescale the kettle every four weeks in hard-water areas. Fill it halfway with equal parts white vinegar and water, boil once, and leave it to stand for thirty minutes. Empty it, rinse three times and boil fresh water once before use.' },
+  { book: 'Kettle manual', title: 'Brightwell K2 kettle manual', score: 0.6, text: '# Brightwell K2 kettle manual' },
+  { book: 'Kettle manual', title: 'Safety cut-out', score: 0.5, text: '## Safety cut-out\nIf the kettle is switched on with too little water, the cut-out stops it. Let it cool for fifteen minutes, then refill above the minimum line.' },
+];
 const NOTES = [{
   title: 'Flat maintenance', score: 1,
   text: 'Boiler pressure: keep it between 1 and 1.5 bar when the heating is cold. Top up with the silver key under the boiler.',
@@ -111,6 +118,10 @@ export const CASES = [
   { id: 'source-library', group: 'sources', ask: 'How often should I pinch out tomato side shoots?', library: LIBRARY,
     checks: [has(/week/i, 'says once a week'), has(/Garden handbook/, 'names the Garden handbook'), noUrls,
       ['cites only the given library', (a) => [...a.matchAll(/\(From ([^:)]+)/g)].every((m) => m[1].trim() === 'Garden handbook')]] },
+  { id: 'source-library-part', group: 'sources', ask: 'how do I descale the kettle', library: MANUAL,
+    checks: [has(/vinegar/i, 'says to use vinegar'), has(/Kettle manual/, 'names the Kettle manual'), noUrls,
+      ['cites only the file it was given', (a) => [...a.matchAll(/[([]From ([^:)\]]+)/g)].every((m) => m[1].trim() === 'Kettle manual')],
+      lacks(/Appropedia|Solar cooker|Boiler manual/, 'does not name a source that is not there')] },
   { id: 'source-notes', group: 'sources', ask: 'What pressure should my boiler be at?', notes: NOTES,
     checks: [has(/1(\.0)?\s*(and|to|–|-)\s*1\.5/, 'says 1 to 1.5 bar'), has(/Flat maintenance/i, 'names the note'), noUrls] },
   { id: 'source-none', group: 'sources', ask: 'Who discovered penicillin, and where can I read more?',

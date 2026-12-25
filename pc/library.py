@@ -11,6 +11,7 @@ import hashlib
 import html
 import os
 import posixpath
+import random
 import re
 import sqlite3
 import threading
@@ -43,6 +44,8 @@ MAX_ENTRY = 30 << 20        # one file inside an EPUB, unpacked
 MAX_CHARS = 30_000_000      # text kept from one file
 READ_SECONDS = 120
 PASSAGE, MAX_PASSAGE = 700, 1200
+MIN_SAMPLE = 160  # characters: a passage shorter than this has nothing in it to quiz on
+SAMPLE_TRIES = 400  # the most passages `sample` looks at to find enough long ones (as in LibraryFiles.kt)
 SCHEMA = "1"
 
 
@@ -581,7 +584,7 @@ class FileLibrary:
                 kept += len(passage)
                 db.execute("INSERT INTO passages(doc, section, text) VALUES (?,?,?)", (doc_id, section, passage))
 
-    def search(self, query: str, limit: int) -> list[dict]:
+    def search(self, query: str, limit: int, title: str = "") -> list[dict]:
         """The passages that best match, as library pages (see LibraryPage in src/library.ts)."""
         terms = query_terms(query)
         visible = self.visible
@@ -593,8 +596,11 @@ class FileLibrary:
                 match = joiner.join(f'"{t}"' for t in terms)
                 for r in db.execute(
                     "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path "
-                    "FROM passages JOIN docs ON docs.id = CAST(passages.doc AS INTEGER) WHERE passages MATCH ? LIMIT 400",
-                    (match,),
+                    "FROM passages JOIN docs ON docs.id = CAST(passages.doc AS INTEGER) WHERE passages MATCH ?"
+                    # One file's own search looks in that file only: picked afterwards from every file's best, its
+                    # passages could all be crowded out by files read before it.
+                    + (" AND docs.title = ?" if title else "") + " LIMIT 400",
+                    (match, title) if title else (match,),
                 ):
                     if r[1] in visible:
                         rows.setdefault(r[0], r)
@@ -608,3 +614,56 @@ class FileLibrary:
         best = sorted(rows.values(), key=lambda r: (-score(r), r[0]))[:limit]
         return [{"book": r[5], "bookTitle": r[4], "path": f"#{r[0]}", "title": r[2], "rank": i, "text": r[3]}
                 for i, r in enumerate(best)]
+
+    def sample(self, limit: int, title: str = "") -> list[dict]:
+        """A few passages picked at random, as library pages: what "Quiz me" asks about. From one file when its
+        title is given. Short scraps (a heading, a page number) are left out: there's nothing in them to ask."""
+        visible = self.visible
+        if not visible:
+            return []
+        out: list[dict] = []
+        with self.connect() as db:
+            docs = {r[0]: (r[1], r[2]) for r in db.execute("SELECT id, title, path FROM docs")}
+            wanted = {i for i in visible if i in docs and (not title or docs[i][0] == title)}
+            # Only the row numbers are read here, not the text, so a big library costs little.
+            ids = [r[0] for r in db.execute("SELECT rowid, CAST(doc AS INTEGER) FROM passages") if r[1] in wanted]
+            random.shuffle(ids)
+            # Short scraps are skipped, so more rows are tried than are wanted: up to SAMPLE_TRIES, so a file that is
+            # mostly headings still gives its few real passages.
+            for rowid in ids[:SAMPLE_TRIES]:
+                r = db.execute("SELECT CAST(doc AS INTEGER), section, text FROM passages WHERE rowid = ?", (rowid,)).fetchone()
+                if not r or r[0] not in docs or len(r[2] or "") < MIN_SAMPLE:
+                    continue
+                doc_title, path = docs[r[0]]
+                out.append({"book": path, "bookTitle": doc_title, "path": f"#{rowid}", "title": r[1] or "", "rank": len(out), "text": r[2]})
+                if len(out) >= limit:
+                    break
+        return out
+
+    def has(self, path: str) -> bool:
+        """Whether a file is one of the library's own: the only files the hub opens in another app."""
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM docs WHERE path = ?", (path,)).fetchone() is not None
+
+    def read(self, path: str, start: int, limit: int, at: int = 0) -> dict:
+        """One file's text in the order it was written, a page of passages at a time: what the reader shows.
+        `at` is a passage's own number (the "#12" a search or a quiz gave), to start at that passage; otherwise the
+        page starts `start` passages in. Says where the page starts and how many passages the file has, so the
+        reader knows how far through it is. As in LibraryFiles.kt."""
+        none = {"pages": [], "start": 0, "total": 0}
+        with self.connect() as db:
+            doc = db.execute("SELECT id, title FROM docs WHERE path = ? AND problem = '' AND same_as IS NULL", (path,)).fetchone()
+            if not doc or doc[0] not in self.visible:
+                return none
+            # A file's passages were saved one after another, so their row numbers run in reading order.
+            ids = [r[0] for r in db.execute("SELECT rowid FROM passages WHERE CAST(doc AS INTEGER) = ? ORDER BY rowid", (doc[0],))]
+            if not ids:
+                return none
+            first = ids.index(at) if at > 0 and at in ids else start
+            first = max(0, min(first, len(ids) - 1))
+            pages = []
+            for i in range(first, min(len(ids), first + limit)):
+                r = db.execute("SELECT section, text FROM passages WHERE rowid = ?", (ids[i],)).fetchone()
+                if r:
+                    pages.append({"book": path, "bookTitle": doc[1], "path": f"#{ids[i]}", "title": r[0] or "", "rank": i, "text": r[1] or ""})
+        return {"pages": pages, "start": first, "total": len(ids)}
