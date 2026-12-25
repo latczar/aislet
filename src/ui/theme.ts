@@ -24,6 +24,22 @@ const fonts = configureFonts({ config: fontConfig as never });
 
 export const STATUS_COLOURS = { ready: '#22A06B', problem: '#D97706', checking: '#8A8A93' };
 
+// One set of sizes for every screen, so a card, a row and the gaps between them look the same from page to page.
+export const RADIUS = { card: 18, tile: 14, field: 16 };
+/** The edge of a page, and the gap between its cards. */
+export const SPACE = { page: 16, gap: 12 };
+/**
+ * A colour for each kind of fact in Memory, and for the starters made from them: [light theme, dark theme]. Shown as a
+ * pale wash behind an icon, like a file's badge on the Library page.
+ */
+export const FACT_COLOURS: Record<string, [string, string]> = {
+  about: ['#175CD3', '#84CAFF'],
+  preferences: ['#6941C6', '#B692F6'],
+  goals: ['#087443', '#6CE9A6'],
+  people: ['#B54708', '#FEC84B'],
+  projects: ['#0E7090', '#67E3F9'],
+};
+
 // Graphite on crisp neutrals (Material 3), like a well-made tool rather than a toy. White cards on a
 // light grey page, near-black text and buttons, secondary text well above WCAG AA. Colour is kept for
 // meaning: blue links, and the green, amber and grey status dots.

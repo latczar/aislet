@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import {
-  Avatar, Button, Chip, Divider, Icon, IconButton, List, Menu, ProgressBar, RadioButton, SegmentedButtons, Snackbar, Surface, Switch, Text, TouchableRipple, useTheme,
+  Avatar, Button, Chip, Divider, Icon, IconButton, List, Menu, ProgressBar, RadioButton, SegmentedButtons, Snackbar, Switch, Text, TouchableRipple, useTheme,
 } from 'react-native-paper';
 import { PageTitle } from './PageTitle';
 import { type BackupStatus, backUp, backupStatus, backupSupported, openBackup, pickBackupFile, setUpBackups, turnOffBackups } from '../backup';
@@ -22,9 +22,10 @@ import { confirm, formatSize } from './confirm';
 import { cancelDownload, startDownload, useDownload } from './downloads';
 import { PairQr } from './PairQr';
 import { ScanPair } from './ScanPair';
-import { Lead, Row } from './rows';
+import { FeatureCard, Pill, SectionLabel } from './libraryBits';
+import { Card, Lead, Row, RowIcon } from './rows';
 import { SHORTCUTS } from './shortcuts';
-import { FONT, STATUS_COLOURS } from './theme';
+import { FONT, SPACE, STATUS_COLOURS } from './theme';
 import { offlineLanguages, voiceSupported } from './voice';
 import { addWidget, widgetSupported } from '../widget';
 import { messagesSupported } from '../messages';
@@ -41,19 +42,18 @@ function Section({ title, children, footer, icon, summary, open = true, onToggle
   icon?: string; summary?: string; open?: boolean; onToggle?: () => void;
 }) {
   const theme = useTheme();
-  const card = [styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }];
   if (!open) {
     return (
-      <Surface style={card} elevation={0}>
+      <Card>
         <Row
           title={title}
           description={summary}
           descriptionNumberOfLines={1}
-          left={(p) => <List.Icon {...p} icon={icon ?? 'cog-outline'} />}
-          right={(p) => <List.Icon {...p} icon="chevron-down" />}
+          left={(p) => <RowIcon {...p} icon={icon ?? 'cog-outline'} />}
+          right={(p) => <View style={p.style}><Icon source="chevron-down" size={22} color={theme.colors.onSurfaceVariant} /></View>}
           onPress={onToggle}
         />
-      </Surface>
+      </Card>
     );
   }
   return (
@@ -61,16 +61,16 @@ function Section({ title, children, footer, icon, summary, open = true, onToggle
       {onToggle ? (
         <TouchableRipple onPress={onToggle} borderless style={styles.sectionHead} accessibilityRole="button" accessibilityState={{ expanded: true }}>
           <View style={styles.sectionHeadInner}>
-            <Text variant="labelLarge" style={[styles.flex, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
+            <Text variant="labelLarge" style={[styles.flex, styles.sectionText, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
             <Icon source="chevron-up" size={20} color={theme.colors.onSurfaceVariant} />
           </View>
         </TouchableRipple>
       ) : (
-        <Text variant="labelLarge" style={[styles.sectionTitle, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
+        <SectionLabel>{title}</SectionLabel>
       )}
-      <Surface style={card} elevation={0}>
+      <Card>
         {children}
-      </Surface>
+      </Card>
       {footer && <Text variant="bodySmall" style={[styles.footer, { color: theme.colors.onSurfaceVariant }]}>{footer}</Text>}
     </View>
   );
@@ -94,7 +94,7 @@ function ModelRow({ model, selected, onSelect, onChanged, icon = 'text-search', 
               <RadioButton value={model.id} status={selected ? 'checked' : 'unchecked'} disabled={!model.downloaded} onPress={onSelect} />
             </Lead>
           ) : (
-            <List.Icon {...p} icon={icon} />
+            <RowIcon {...p} icon={icon} />
           )
         }
         right={(p) =>
@@ -175,7 +175,7 @@ function Libraries({ onToast, onOpenLibrary }: { onToast: (message: string) => v
         description={libraries.lostAccess
           ? '"All files access" has been switched off, so your libraries aren\'t being searched. Allow it again to use them.'
           : 'Answer from your own PDFs, ebooks and documents, and from Kiwix libraries such as Wikipedia. Needs "All files access".'}
-        left={(p) => <List.Icon {...p} icon="folder-key-outline" />}
+        left={(p) => <RowIcon {...p} icon="folder-key-outline" />}
         right={(p) => <Button mode="contained-tonal" compact style={p.style} onPress={() => allowLibraries().catch((e) => onToast((e as Error).message))}>Allow</Button>}
       />,
     );
@@ -186,7 +186,7 @@ function Libraries({ onToast, onOpenLibrary }: { onToast: (message: string) => v
         key="use"
         title="Use libraries in answers"
         description={phone ? "Searched on this phone, even when the laptop's AI answers" : 'Searched on this computer'}
-        left={(p) => <List.Icon {...p} icon="bookshelf" />}
+        left={(p) => <RowIcon {...p} icon="bookshelf" />}
         right={(p) => (
           <Switch
             style={p.style}
@@ -224,7 +224,7 @@ function Libraries({ onToast, onOpenLibrary }: { onToast: (message: string) => v
             key={`choice-${book}`}
             title={book}
             description={choice === 'always' ? 'Always used' : 'Never suggested'}
-            left={(p) => <List.Icon {...p} icon={choice === 'always' ? 'check-all' : 'close'} />}
+            left={(p) => <RowIcon {...p} icon={choice === 'always' ? 'check-all' : 'close'} />}
             right={(p) => (
               <Button
                 mode="contained-tonal" compact style={p.style}
@@ -251,7 +251,7 @@ function Libraries({ onToast, onOpenLibrary }: { onToast: (message: string) => v
         description={files
           ? `${files.toLocaleString('en-GB')} ${files === 1 ? 'file' : 'files'}. Browse them, search inside them and add more on the Library page.`
           : 'Nothing in it yet. Add files on the Library page.'}
-        left={(p) => <List.Icon {...p} icon="book-open-page-variant-outline" />}
+        left={(p) => <RowIcon {...p} icon="book-open-page-variant-outline" />}
         right={(p) => <Button mode="contained-tonal" compact style={p.style} onPress={onOpenLibrary}>Open</Button>}
       />,
     );
@@ -394,7 +394,7 @@ function LaptopAddress() {
       <Row
         title="Laptop's address"
         description={progress !== null ? `Looking on your Wi-Fi… ${Math.round(progress * 100)}%` : note ?? settings.hubUrl.replace(/^https?:\/\//, '').replace(/:8766$/, '')}
-        left={(p) => <List.Icon {...p} icon="ip-network-outline" />}
+        left={(p) => <RowIcon {...p} icon="ip-network-outline" />}
         right={(p) => (progress !== null
           ? <Button mode="contained-tonal" compact style={p.style} onPress={() => { cancel.current?.abort(); setProgress(null); }}>Cancel</Button>
           : <Button mode="contained-tonal" compact style={p.style} onPress={findAgain}>Find again</Button>)}
@@ -445,14 +445,14 @@ function ConnectLaptop() {
         <Row
           title="Use the laptop's AI at home"
           description="Better answers and a cooler phone when the laptop is reachable"
-          left={(p) => <List.Icon {...p} icon="laptop" />}
+          left={(p) => <RowIcon {...p} icon="laptop" />}
           right={(p) => <Switch style={p.style} value={settings.useLaptop} onValueChange={(v) => updateSettings({ useLaptop: v })} />}
         />
         <Divider />
         <Row
           title="Disconnect"
           titleStyle={{ color: theme.colors.error }}
-          left={(p) => <List.Icon {...p} icon="link-off" color={theme.colors.error} />}
+          left={(p) => <RowIcon {...p} icon="link-off" color={theme.colors.error} />}
           onPress={() => updateSettings({ hubUrl: '', hubKey: '' })}
         />
       </View>
@@ -636,7 +636,7 @@ function Backups({ onToast }: { onToast: (message: string) => void }) {
           ? status.problem ?? `Daily to ${status.folder}, encrypted`
           : 'Saves an encrypted copy of your memory and notes each day, to a folder you choose'}
         descriptionStyle={status.problem ? { color: theme.colors.error } : undefined}
-        left={(p) => <List.Icon {...p} icon="shield-lock-outline" />}
+        left={(p) => <RowIcon {...p} icon="shield-lock-outline" />}
         right={(p) => (
           <Switch
             style={p.style}
@@ -667,7 +667,7 @@ function Backups({ onToast }: { onToast: (message: string) => void }) {
           <Row
             title="Back up now"
             description={status.last ? `Last backup ${formatWhen(status.last)}` : 'Not backed up yet'}
-            left={(p) => <List.Icon {...p} icon="content-save-outline" />}
+            left={(p) => <RowIcon {...p} icon="content-save-outline" />}
             right={(p) => (
               <Button mode="contained-tonal" compact style={p.style} onPress={backUpNow} disabled={busy}>Back up</Button>
             )}
@@ -678,7 +678,7 @@ function Backups({ onToast }: { onToast: (message: string) => void }) {
       <Row
         title="Restore an encrypted backup"
         description="Adds anything new from a backup file; nothing is overwritten"
-        left={(p) => <List.Icon {...p} icon="backup-restore" />}
+        left={(p) => <RowIcon {...p} icon="backup-restore" />}
         onPress={chooseBackup}
         disabled={busy}
       />
@@ -722,7 +722,7 @@ function VoiceLanguage() {
       description={languages && !languages.length
         ? "This phone has no offline speech packs yet. Add one in its voice input settings."
         : `${current}. Used when you talk and when answers are read aloud.`}
-      left={(p) => <List.Icon {...p} icon="translate" />}
+      left={(p) => <RowIcon {...p} icon="translate" />}
       right={(p) => (
         <View style={p.style}>
           <Menu
@@ -748,7 +748,7 @@ function WidgetRow({ onToast }: { onToast: (message: string) => void }) {
     <Row
       title="Home-screen widget"
       description="Ask, or start talking hands-free, in one tap."
-      left={(p) => <List.Icon {...p} icon="widgets-outline" />}
+      left={(p) => <RowIcon {...p} icon="widgets-outline" />}
       right={(p) => (
         <Button
           mode="contained-tonal" compact style={p.style}
@@ -787,14 +787,14 @@ function Privacy() {
     <>
       {PRIVACY.map((p) => (
         <View key={p.icon}>
-          <Row title={p.title} description={p.text} left={(l) => <List.Icon {...l} icon={p.icon} />} />
+          <Row title={p.title} description={p.text} left={(l) => <RowIcon {...l} icon={p.icon} />} />
           <Divider />
         </View>
       ))}
       <Row
         title="How it's checked"
         description="The security model, and the tests that attack the laptop hub"
-        left={(l) => <List.Icon {...l} icon="check-decagram-outline" />}
+        left={(l) => <RowIcon {...l} icon="check-decagram-outline" />}
         right={(r) => <List.Icon {...r} icon="open-in-new" />}
         onPress={() => Linking.openURL('https://github.com/latczar/aislet/blob/main/docs/DEVELOPMENT.md#security-model')}
       />
@@ -848,6 +848,19 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
     <View style={styles.flex}>
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
         <PageTitle inBar={inBar}>Settings</PageTitle>
+        {/* The one thing worth knowing before anything else here: which AI answers, and whether it's ready. */}
+        <FeatureCard
+          icon={engine.where === 'laptop' ? 'laptop' : 'cellphone'}
+          title={status?.label ?? 'Checking…'}
+          about={(status?.ready ? `Ready${status.model ? ` · ${status.model}` : ''}. Works with no internet.` : status?.problem) ?? ''}
+          corner={(
+            <View style={styles.state}>
+              <View style={[styles.statusDot, { backgroundColor: !status || status.starting ? STATUS_COLOURS.checking : status.ready ? STATUS_COLOURS.ready : STATUS_COLOURS.problem }]} />
+            </View>
+          )}
+        >
+          <Pill icon="refresh" label="Check" outline onPress={refreshStatus} />
+        </FeatureCard>
         <Button
           mode="text" compact icon={all ? 'unfold-less-horizontal' : 'unfold-more-horizontal'} style={styles.openAll}
           onPress={() => { setAll((a) => !a); setOpened([]); }}
@@ -873,24 +886,13 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
 
         <Section title="AI">
           <Row
-            title={status?.label ?? 'Checking…'}
-            description={status?.ready ? `Ready${status.model ? ` · ${status.model}` : ''}. Works with no internet.` : status?.problem}
-            left={(p) => (
-              <Lead style={p.style}>
-                <View style={[styles.statusDot, { backgroundColor: !status || status.starting ? STATUS_COLOURS.checking : status.ready ? STATUS_COLOURS.ready : STATUS_COLOURS.problem }]} />
-              </Lead>
-            )}
-            right={(p) => <Button mode="contained-tonal" compact style={p.style} onPress={refreshStatus}>Check</Button>}
-          />
-          <Divider />
-          <Row
             title="Search the web"
             description={!settings.webSearch
               ? 'Off: answers come from the AI, your notes and your libraries only.'
               : aiMore
                 ? 'For questions that need current information, or when you tap the globe. Only the search words go to DuckDuckGo.'
                 : 'On. Only the search words go to DuckDuckGo.'}
-            left={(p) => <List.Icon {...p} icon="web" />}
+            left={(p) => <RowIcon {...p} icon="web" />}
             right={(p) => <Switch style={p.style} value={settings.webSearch} onValueChange={(v) => updateSettings({ webSearch: v })} />}
           />
           {engine.models && (
@@ -920,7 +922,7 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
                   <Row
                     title="Other models"
                     description="Smaller or older models, if this one doesn't suit your phone. Getting one replaces the current model."
-                    left={(p) => <List.Icon {...p} icon="view-list-outline" />}
+                    left={(p) => <RowIcon {...p} icon="view-list-outline" />}
                     right={(p) => <List.Icon {...p} icon="chevron-down" />}
                     onPress={() => setAllModels(true)}
                   />
@@ -940,7 +942,7 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
                     title="Models and add-ons"
                     description={[showModels ? 'Other models' : chosenModel?.name, 'notes search', 'photo understanding'].filter(Boolean).join(' · ')}
                     descriptionNumberOfLines={1}
-                    left={(p) => <List.Icon {...p} icon="puzzle-outline" />}
+                    left={(p) => <RowIcon {...p} icon="puzzle-outline" />}
                     right={(p) => <List.Icon {...p} icon="chevron-down" />}
                     onPress={() => setOpened((o) => [...o, 'AI'])}
                   />
@@ -1016,9 +1018,10 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
               value={settings.appearance}
               onValueChange={(v) => updateSettings({ appearance: v as Appearance })}
               buttons={[
-                { value: 'light', label: 'Light', icon: 'white-balance-sunny' },
-                { value: 'dark', label: 'Dark', icon: 'weather-night' },
-                { value: 'system', label: Platform.OS === 'web' ? 'Match system' : 'Match phone', icon: 'theme-light-dark' },
+                // No icons here: with them, "Match phone" was cut short on a phone's width.
+                { value: 'light', label: 'Light' },
+                { value: 'dark', label: 'Dark' },
+                { value: 'system', label: Platform.OS === 'web' ? 'Match system' : 'Match phone' },
               ]}
             />
           </View>
@@ -1028,7 +1031,7 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
               <Row
                 title="Vibrate on taps"
                 description="A light buzz when you tap buttons"
-                left={(p) => <List.Icon {...p} icon="vibrate" />}
+                left={(p) => <RowIcon {...p} icon="vibrate" />}
                 right={(p) => <Switch style={p.style} value={settings.haptics} onValueChange={(v) => updateSettings({ haptics: v })} />}
               />
             </>
@@ -1040,14 +1043,14 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
               <Row
                 title="Learn from my chats"
                 description="Saves lasting facts and preferences as you talk"
-                left={(p) => <List.Icon {...p} icon="lightbulb-on-outline" />}
+                left={(p) => <RowIcon {...p} icon="lightbulb-on-outline" />}
                 right={(p) => <Switch style={p.style} value={settings.learn} onValueChange={(v) => updateSettings({ learn: v })} />}
               />
               <Divider />
               <Row
                 title="Look back at earlier chats"
                 description={'When you ask "what did we say about…", it searches your earlier chats on this device'}
-                left={(p) => <List.Icon {...p} icon="history" />}
+                left={(p) => <RowIcon {...p} icon="history" />}
                 right={(p) => <Switch style={p.style} value={settings.recallChats !== false} onValueChange={(v) => updateSettings({ recallChats: v })} />}
               />
               {questionSupported && (
@@ -1134,14 +1137,14 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
             <Row
               title="Export memory and notes"
               description={`${memories.length} facts · ${notes.length} notes`}
-              left={(p) => <List.Icon {...p} icon="export-variant" />}
+              left={(p) => <RowIcon {...p} icon="export-variant" />}
               onPress={() => exportData().catch((e) => setToast((e as Error).message))}
             />
             <Divider />
             <Row
               title="Import from a backup"
               description="Adds anything new; nothing is overwritten"
-              left={(p) => <List.Icon {...p} icon="import" />}
+              left={(p) => <RowIcon {...p} icon="import" />}
               onPress={async () => {
                 try {
                   const summary = await importData();
@@ -1161,7 +1164,7 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
                   description={bringBack
                     ? `${chats.length} archived. They go back in the chat list.`
                     : 'Hides them from the chat list and the new-chat page, say before a demo. Nothing is deleted.'}
-                  left={(p) => <List.Icon {...p} icon={bringBack ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'} />}
+                  left={(p) => <RowIcon {...p} icon={bringBack ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'} />}
                   disabled={!chats.length}
                   onPress={() => {
                     archiveChats('all', !bringBack)
@@ -1176,7 +1179,7 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
               title="Delete all chats"
               titleStyle={{ color: theme.colors.error }}
               description={`${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}. Memory and notes are kept.`}
-              left={(p) => <List.Icon {...p} icon="trash-can-outline" color={theme.colors.error} />}
+              left={(p) => <RowIcon {...p} icon="trash-can-outline" color={theme.colors.error} />}
               disabled={!chats.length}
               onPress={async () => {
                 if (await confirm('Delete all chats?', "This can't be undone. Your memory and notes stay.")) clearChats();
@@ -1248,14 +1251,13 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  page: { padding: 16, paddingBottom: 28, gap: 4, width: '100%', maxWidth: 720, alignSelf: 'center' },
+  page: { padding: SPACE.page, paddingBottom: 28, gap: 8, width: '100%', maxWidth: 720, alignSelf: 'center' },
   h1: { fontFamily: FONT.semibold, marginBottom: 8 },
-  section: { gap: 6, marginTop: 8 },
-  sectionTitle: { paddingHorizontal: 4 },
+  section: { gap: 6, marginTop: 4 },
+  sectionText: { fontFamily: FONT.semibold, letterSpacing: 0.2 },
   sectionHead: { borderRadius: 8 },
-  sectionHeadInner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingVertical: 4 },
-  openAll: { alignSelf: 'flex-end', marginBottom: -4 },
-  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  sectionHeadInner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingTop: 6, minHeight: 28 },
+  openAll: { alignSelf: 'flex-end', marginVertical: -4 },
   footer: { paddingHorizontal: 4, lineHeight: 18 },
   profile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
   pad: { padding: 14, gap: 10 },
@@ -1263,6 +1265,7 @@ const styles = StyleSheet.create({
   instructions: { minHeight: 96 },
   iconAction: { margin: 0 },
   statusDot: { width: 10, height: 10, borderRadius: 5 },
+  state: { alignSelf: 'flex-start', padding: 4 },
   keys: { fontFamily: FONT.medium },
   finding: { gap: 6 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

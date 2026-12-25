@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import {
-  ActivityIndicator, Button, Checkbox, Dialog, Divider, Icon, IconButton, List, Portal, Searchbar, Snackbar, Surface, Switch, Text, useTheme,
-} from 'react-native-paper';
+import { Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Button, Checkbox, Dialog, Divider, IconButton, Portal, Searchbar, Snackbar, Text, useTheme } from 'react-native-paper';
 import { PageTitle } from './PageTitle';
 import { CATEGORIES, type TidyChange, factSummary } from '../brain';
 import { questionSupported } from '../dailyQuestion';
@@ -11,8 +9,9 @@ import { type TidyUndo, useStore } from '../store';
 import type { Memory } from '../types';
 import { Field } from './Field';
 import { confirm } from './confirm';
-import { Row } from './rows';
-import { FONT } from './theme';
+import { FeatureCard, INK, Pill, SectionLabel } from './libraryBits';
+import { Card, Empty, MoreRow, Row, RowIcon } from './rows';
+import { FACT_COLOURS, FONT, RADIUS, SPACE } from './theme';
 
 /** Facts a section shows before "Show all": the newest ones. */
 const SHOWN = 5;
@@ -20,6 +19,13 @@ const SHOWN = 5;
 const SEARCH_FROM = 20;
 /** From this many facts, a section starts as one short summary, with "Show each fact" to see, edit or forget them. */
 const SUMMARY_FROM = 4;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A fact's date (kept as 2026-12-20) as it's said: 20 Dec 2026. */
+function niceDay(day: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  return y && m && d ? `${d} ${MONTHS[m - 1]} ${y}` : day;
+}
 
 /** One suggested change: what goes, what replaces it and why. */
 function TidyItem({ change, memories, checked, onToggle }: { change: TidyChange; memories: Memory[]; checked: boolean; onToggle: () => void }) {
@@ -89,7 +95,6 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
     return next;
   };
   const current = memories.filter((m) => !m.until).length;
-  const card = [styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }];
   const chosen = changes?.filter((_, i) => picked[i]) ?? [];
   const toolsFolded = folded.has('tools') && !working; // never folded away while it's looking
 
@@ -142,46 +147,43 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
 
   return (
     <View style={styles.flex}>
-    <ScrollView contentContainerStyle={styles.page}>
+    <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
       <PageTitle inBar={inBar}>Memory</PageTitle>
-      <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-        What it knows about you, learnt from your chats and feedback like "shorter, please". Undo anything it learns, or
-        remove it here. {settings.learn ? '' : 'Learning is off (Settings → Memory).'}
-      </Text>
-
-      <Surface style={card} elevation={0}>
+      {/* The page's one dark card: what this is, and the quickest thing to do here, which is to tell it something. */}
+      <FeatureCard
+        icon="brain"
+        title="What it knows about you"
+        about={`Learnt from your chats and feedback like "shorter, please". Undo anything it learns, or remove it here.${settings.learn ? '' : ' Learning is off (Settings → Memory).'}`}
+      >
         <View style={styles.addRow}>
-          <Field
-            mode="outlined"
-            dense
-            style={styles.flex}
+          <TextInput
+            style={[styles.addBox, Platform.OS === 'web' && ({ outlineStyle: 'none' } as object)]}
             placeholder="Add a fact about you"
+            placeholderTextColor="rgba(250, 250, 250, 0.55)"
+            selectionColor="rgba(250, 250, 250, 0.45)"
+            cursorColor={INK}
             value={fact}
             onChangeText={setFact}
             onSubmitEditing={add}
+            returnKeyType="done"
           />
-          <Button mode="contained-tonal" compact onPress={add} disabled={!fact.trim()}>Add</Button>
+          <Pill label="Add" onPress={add} disabled={!fact.trim()} />
         </View>
-      </Surface>
+      </FeatureCard>
 
       <View style={styles.group}>
-      <Pressable
-        style={styles.groupHead}
-        onPress={() => setFolded((f) => flip(f, 'tools'))}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: !toolsFolded }}
+      <SectionLabel
+        icon="tune-variant" folded={toolsFolded} onPress={() => setFolded((f) => flip(f, 'tools'))}
         accessibilityLabel="Get to know me, tidy up and compress"
       >
-        <Icon source="tune-variant" size={18} color={theme.colors.onSurfaceVariant} />
-        <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>Get to know me, tidy up and compress</Text>
-        <Icon source={toolsFolded ? 'chevron-right' : 'chevron-down'} size={18} color={theme.colors.onSurfaceVariant} />
-      </Pressable>
+        Get to know me, tidy up and compress
+      </SectionLabel>
       {!toolsFolded && (
-      <Surface style={card} elevation={0}>
+      <Card>
         <Row
           title="Get to know me"
           description="A short chat where it asks about you, one question at a time"
-          left={(p) => <List.Icon {...p} icon="account-heart-outline" color={theme.colors.primary} />}
+          left={(p) => <RowIcon {...p} icon="account-heart-outline" />}
           right={(p) => (
             <Button
               mode="contained-tonal"
@@ -204,7 +206,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
         <Row
           title="Tidy up memory"
           description={working === 'tidy' ? 'Looking for duplicates and out-of-date facts…' : 'Finds duplicates and out-of-date facts. You approve each change.'}
-          left={(p) => <List.Icon {...p} icon="broom" color={theme.colors.primary} />}
+          left={(p) => <RowIcon {...p} icon="broom" />}
           right={(p) => (working === 'tidy'
             ? <ActivityIndicator size={18} style={[p.style, styles.tidySpinner]} accessibilityLabel="Tidying" />
             : (
@@ -217,7 +219,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
         <Row
           title="Compress memory"
           description={working === 'compress' ? 'Looking for related facts to merge…' : 'Merges related facts into fewer, shorter ones. You approve each merge.'}
-          left={(p) => <List.Icon {...p} icon="call-merge" color={theme.colors.primary} />}
+          left={(p) => <RowIcon {...p} icon="call-merge" />}
           right={(p) => (working === 'compress'
             ? <ActivityIndicator size={18} style={[p.style, styles.tidySpinner]} accessibilityLabel="Compressing" />
             : (
@@ -226,7 +228,7 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
               </Button>
             ))}
         />
-      </Surface>
+      </Card>
       )}
       </View>
 
@@ -245,9 +247,9 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
       )}
 
       {memories.length === 0 ? (
-        <Text variant="bodyMedium" style={[styles.empty, { color: theme.colors.onSurfaceVariant }]}>
-          Nothing yet. Start "Get to know me", tell it about yourself in any chat, or add a fact above.
-        </Text>
+        <Card>
+          <Empty icon="brain" title="Nothing yet" about={'Start "Get to know me", tell it about yourself in any chat, or add a fact above.'} />
+        </Card>
       ) : (
         [
           ...CATEGORIES.map((c) => ({ ...c, group: memories.filter((m) => !m.until && (m.category ?? 'about') === c.id) })),
@@ -265,81 +267,69 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
           const switchView = (label: string, icon: string) => (
             <>
               <Divider />
-              <List.Item
-                style={styles.tight}
-                title={label}
-                titleStyle={{ color: theme.colors.primary, fontFamily: FONT.medium }}
-                onPress={() => setListed((l) => flip(l, id))}
-                right={(p) => <List.Icon {...p} icon={icon} color={theme.colors.primary} />}
-              />
+              <MoreRow label={label} icon={icon} onPress={() => setListed((l) => flip(l, id))} />
             </>
           );
           return (
             <View key={id} style={styles.group}>
-              <Pressable
-                style={styles.groupHead}
-                onPress={() => setFolded((f) => flip(f, id))}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: !isFolded }}
+              <SectionLabel
+                icon={icon} colour={FACT_COLOURS[id]?.[theme.dark ? 1 : 0]} count={group.length}
+                folded={isFolded} onPress={() => setFolded((f) => flip(f, id))}
                 accessibilityLabel={`${title}, ${group.length} ${group.length === 1 ? 'fact' : 'facts'}`}
               >
-                <Icon source={icon} size={18} color={theme.colors.onSurfaceVariant} />
-                <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>{title} · {group.length}</Text>
-                <Icon source={isFolded ? 'chevron-right' : 'chevron-down'} size={18} color={theme.colors.onSurfaceVariant} />
-              </Pressable>
+                {title}
+              </SectionLabel>
               {!isFolded && summary && (
-                <Surface style={card} elevation={0}>
+                <Card>
                   <Text variant="bodyMedium" style={styles.summary}>{factSummary(settings.name, group)}</Text>
                   {switchView(`Show each fact (${group.length})`, 'chevron-down')}
-                </Surface>
+                </Card>
               )}
               {!isFolded && !summary && (
-                <Surface style={card} elevation={0}>
+                <Card>
                   {shown.map((m, i) => (
                     <View key={m.id}>
                       {i > 0 && <Divider />}
-                      <List.Item
-                        style={styles.tight}
-                        title={m.fact}
-                        titleNumberOfLines={4}
-                        description={m.until ? `${m.added} to ${m.until}` : m.added}
-                        right={(p) => (
-                          <View style={[styles.factActions, p.style]}>
-                            <IconButton
-                              icon="pencil-outline"
-                              size={18}
-                              style={styles.iconAction}
-                              accessibilityLabel="Edit this fact"
-                              onPress={() => startEdit(m)}
-                            />
-                            <IconButton
-                              icon="close"
-                              size={18}
-                              style={styles.iconAction}
-                              accessibilityLabel="Forget this"
-                              onPress={async () => {
-                                if (await confirm('Forget this?', m.fact, 'Forget')) removeMemory(m.id);
-                              }}
-                            />
-                          </View>
-                        )}
-                      />
+                      <View style={styles.fact}>
+                        <View style={styles.factText}>
+                          <Text variant="bodyMedium" style={[styles.factLine, !!m.until && { color: theme.colors.onSurfaceVariant }]}>{m.fact}</Text>
+                          <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }}>
+                            {m.until ? `${niceDay(m.added)} to ${niceDay(m.until)}` : niceDay(m.added)}
+                          </Text>
+                        </View>
+                        <IconButton
+                          icon="pencil-outline"
+                          size={18}
+                          iconColor={theme.colors.onSurfaceVariant}
+                          style={styles.iconAction}
+                          accessibilityLabel="Edit this fact"
+                          onPress={() => startEdit(m)}
+                        />
+                        <IconButton
+                          icon="close"
+                          size={18}
+                          iconColor={theme.colors.onSurfaceVariant}
+                          style={styles.iconAction}
+                          accessibilityLabel="Forget this"
+                          onPress={async () => {
+                            if (await confirm('Forget this?', m.fact, 'Forget')) removeMemory(m.id);
+                          }}
+                        />
+                      </View>
                     </View>
                   ))}
                   {long && (
                     <>
                       <Divider />
-                      <List.Item
-                        style={styles.tight}
-                        title={showAll.has(id) ? 'Show fewer' : `Show all ${group.length}`}
-                        titleStyle={{ color: theme.colors.primary, fontFamily: FONT.medium }}
+                      <MoreRow
+                        label={showAll.has(id) ? 'Show fewer' : `Show all ${group.length}`}
+                        icon={showAll.has(id) ? 'chevron-up' : 'chevron-down'}
                         onPress={() => setShowAll((a) => flip(a, id))}
-                        right={(p) => <List.Icon {...p} icon={showAll.has(id) ? 'chevron-up' : 'chevron-down'} color={theme.colors.primary} />}
                       />
                     </>
                   )}
                   {canSummarise && switchView('Show as a summary', 'chevron-up')}
-                </Surface>
+                </Card>
               )}
             </View>
           );
@@ -401,24 +391,27 @@ export function MemoryView({ onStartInterview, inBar }: { onStartInterview: () =
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 16, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  h1: { fontFamily: FONT.semibold },
-  card: { borderRadius: 16, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
-  addRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 12, paddingRight: 24, paddingVertical: 8 },
+  page: { padding: SPACE.page, gap: SPACE.gap, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  // The add-a-fact box sits on the dark card: a see-through field with the Add button beside it.
+  addRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexGrow: 1, flexBasis: '100%' },
+  addBox: {
+    flex: 1, minWidth: 0, height: 40, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 0, fontSize: 15, fontFamily: FONT.regular, color: INK,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255, 255, 255, 0.18)',
+  },
   iconAction: { margin: 0 },
-  factActions: { flexDirection: 'row', alignItems: 'center' },
+  fact: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 6, paddingVertical: 8, minHeight: 52 },
+  factText: { flex: 1, gap: 2, paddingRight: 4 },
+  factLine: { lineHeight: 20 },
   summary: { paddingHorizontal: 16, paddingVertical: 12, lineHeight: 21 },
   flex: { flex: 1 },
   empty: { padding: 4 },
   group: { gap: 6 },
-  tight: { paddingVertical: 4 }, // half Paper's own row padding, like Row in rows.tsx
-  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
   tidySpinner: { marginRight: 22 },
   dialog: { maxWidth: 560, width: '92%', alignSelf: 'center', maxHeight: '85%' },
   dialogScroll: { paddingHorizontal: 0 },
   tidyList: { paddingHorizontal: 20, paddingVertical: 12, gap: 14 },
   tidyItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   struck: { textDecorationLine: 'line-through' },
-  search: { height: 46, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
-  searchInput: { minHeight: 46, fontSize: 15 },
+  search: { height: 48, borderRadius: RADIUS.field, borderWidth: StyleSheet.hairlineWidth },
+  searchInput: { minHeight: 48, fontSize: 15, paddingVertical: 0 },
 });

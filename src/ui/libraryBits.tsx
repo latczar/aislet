@@ -1,7 +1,7 @@
 // Small pieces the Library page and Quiz me share: a badge that shows a file's kind at a glance, the one dark card a
 // page gives its main action, a section label, and text with the words you searched for marked as a highlighter would.
 import React, { useMemo } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon, Text, TouchableRipple, useTheme } from 'react-native-paper';
 import type { LibraryBook } from '../library';
 import { FONT } from './theme';
@@ -24,7 +24,7 @@ const KINDS: Record<string, { icon: string; colour: [string, string] }> = {
 };
 const OTHER = { icon: 'file-outline', colour: ['#475467', '#B4B4BD'] as [string, string] };
 /** Text and icons on a `FeatureCard`, which is dark in both themes. */
-const INK = '#FAFAFA';
+export const INK = '#FAFAFA';
 
 /** The colour that stands for a kind of file, for the theme in use. */
 export function kindColour(format: string, dark: boolean): string {
@@ -81,17 +81,18 @@ export function FeatureCard({ icon, title, about, corner, children }: {
 }
 
 /** A button on a `FeatureCard`: filled for the main one, outlined for the other. */
-export function Pill({ icon, label, onPress, outline, accessibilityLabel }: {
-  icon: string; label: string; onPress: () => void; outline?: boolean; accessibilityLabel?: string;
+export function Pill({ icon, label, onPress, outline, disabled, accessibilityLabel }: {
+  icon?: string; label: string; onPress: () => void; outline?: boolean; disabled?: boolean; accessibilityLabel?: string;
 }) {
   return (
     <TouchableRipple
-      onPress={onPress} borderless style={[styles.pill, outline ? styles.pillOutline : styles.pillFilled]}
+      onPress={onPress} disabled={disabled} borderless
+      style={[styles.pill, outline ? styles.pillOutline : styles.pillFilled, disabled && styles.pillOff]}
       rippleColor={outline ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.12)'}
-      accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: !!disabled }}
     >
       <View style={styles.pillRow}>
-        <Icon source={icon} size={16} color={outline ? INK : '#18181B'} />
+        {!!icon && <Icon source={icon} size={16} color={outline ? INK : '#18181B'} />}
         <Text variant="labelLarge" style={[styles.pillText, { color: outline ? INK : '#18181B' }]}>{label}</Text>
       </View>
     </TouchableRipple>
@@ -106,18 +107,35 @@ export function FileBadge({ book, size }: { book: Pick<LibraryBook, 'format' | '
   return <IconBadge icon={book.pending ? 'progress-clock' : kind.icon} colour={kind.colour[theme.dark ? 1 : 0]} size={size} />;
 }
 
-/** The small label above a group of cards ("Your files · 4"). */
-export function SectionLabel({ children, count }: { children: string; count?: number }) {
+/**
+ * The small label above a group of cards ("Your files · 4"). With `onPress` it folds the group away and back, and
+ * shows which way it is with a chevron.
+ */
+export function SectionLabel({ children, count, icon, colour, folded, onPress, accessibilityLabel }: {
+  children: string; count?: number; icon?: string; colour?: string; folded?: boolean; onPress?: () => void; accessibilityLabel?: string;
+}) {
   const theme = useTheme();
-  return (
-    <View style={styles.label}>
-      <Text variant="labelLarge" style={[styles.labelText, { color: theme.colors.onSurfaceVariant }]}>{children}</Text>
+  const muted = theme.colors.onSurfaceVariant;
+  const inner = (
+    <>
+      {!!icon && (colour ? <IconBadge icon={icon} colour={colour} size={24} /> : <Icon source={icon} size={16} color={muted} />)}
+      <Text variant="labelLarge" style={[styles.labelText, { color: muted }]}>{children}</Text>
       {count !== undefined && (
         <View style={[styles.count, { backgroundColor: theme.colors.surfaceVariant }]}>
-          <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }}>{count.toLocaleString('en-GB')}</Text>
+          <Text variant="labelSmall" style={{ color: muted }}>{count.toLocaleString('en-GB')}</Text>
         </View>
       )}
-    </View>
+      {!!onPress && <Icon source={folded ? 'chevron-right' : 'chevron-down'} size={18} color={muted} />}
+    </>
+  );
+  if (!onPress) return <View style={styles.label}>{inner}</View>;
+  return (
+    <Pressable
+      style={styles.label} onPress={onPress} hitSlop={6}
+      accessibilityRole="button" accessibilityState={{ expanded: !folded }} accessibilityLabel={accessibilityLabel}
+    >
+      {inner}
+    </Pressable>
   );
 }
 
@@ -186,9 +204,10 @@ const styles = StyleSheet.create({
   pill: { borderRadius: 999, minHeight: 40, justifyContent: 'center' },
   pillFilled: { backgroundColor: INK },
   pillOutline: { borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.30)' },
+  pillOff: { opacity: 0.45 },
   pillRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 18 },
   pillText: { fontFamily: FONT.semibold },
-  label: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, paddingTop: 6 },
-  labelText: { fontFamily: FONT.semibold, letterSpacing: 0.2 },
+  label: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, paddingTop: 6, minHeight: 28 },
+  labelText: { fontFamily: FONT.semibold, letterSpacing: 0.2, flexShrink: 1 },
   count: { minWidth: 22, height: 20, borderRadius: 10, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,12 +1,12 @@
 // The question a day's switch and time (Android), in Settings → Memory and on the Memory page.
 import React, { useCallback, useState } from 'react';
 import { View } from 'react-native';
-import { Button, Divider, List, Menu, Switch } from 'react-native-paper';
+import { Button, Divider, Menu, Switch } from 'react-native-paper';
 import { askForNotifications, askNow, notificationsAllowed, openNotificationSettings } from '../dailyQuestion';
 import { QUESTION_TIMES, parseTime } from '../questions';
 import { useStore } from '../store';
 import { useBackCloses } from './back';
-import { Row } from './rows';
+import { Row, RowIcon } from './rows';
 
 /** "today at 19:00" or "tomorrow at 19:00": when the first question comes. */
 function firstAsk(time: string, now = new Date()): string {
@@ -60,7 +60,7 @@ export function QuestionRows({ onToast }: { onToast: (message: string) => void }
         description={on
           ? `A notification at ${settings.questionTime} asks one thing about you. Answer it there, or tap it to answer in a chat.`
           : 'A notification asks one thing about you each day, so it gets to know you a little at a time.'}
-        left={(p) => <List.Icon {...p} icon="bell-ring-outline" />}
+        left={(p) => <RowIcon {...p} icon="bell-ring-outline" />}
         right={(p) => <Switch style={p.style} value={on} onValueChange={toggle} />}
       />
       {on && (
@@ -69,7 +69,7 @@ export function QuestionRows({ onToast }: { onToast: (message: string) => void }
           <Row
             title="When it asks"
             description={`At ${settings.questionTime}. Answers are learnt from when you next open Aislet.`}
-            left={(p) => <List.Icon {...p} icon="clock-outline" />}
+            left={(p) => <RowIcon {...p} icon="clock-outline" />}
             right={(p) => (
               <View style={p.style}>
                 <Menu
@@ -89,7 +89,7 @@ export function QuestionRows({ onToast }: { onToast: (message: string) => void }
           <Row
             title="Try one now"
             description="Sends the next question straight away, to see what it's like"
-            left={(p) => <List.Icon {...p} icon="bell-outline" />}
+            left={(p) => <RowIcon {...p} icon="bell-outline" />}
             right={(p) => (
               <Button
                 mode="contained-tonal" compact style={p.style}

@@ -1,7 +1,7 @@
 // Layout: a sidebar on the PC; on the phone, a menu (☰) that slides in with chats, Memory, Notes, Library and Settings.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, Image, Modal, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
-import { Button, Divider, Drawer, Icon, IconButton, Text, useTheme } from 'react-native-paper';
+import { Button, Icon, IconButton, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { APP_NAME } from '../config';
 import { useStore } from '../store';
@@ -138,6 +138,13 @@ export function Shell() {
     newChat();
     setView('chat');
   };
+  // What's in each place, for its tile in the phone's menu and beside its name in the laptop's sidebar.
+  const facts = memories.filter((m) => !m.until).length;
+  const holds: Record<string, [number, string] | undefined> = {
+    memory: [facts, facts === 1 ? 'fact' : 'facts'],
+    notes: [notes.length, notes.length === 1 ? 'note' : 'notes'],
+    library: [libraries.books.length, libraries.books.length === 1 ? 'file' : 'files'],
+  };
 
   useShortcuts({
     newChat: () => {
@@ -171,18 +178,23 @@ export function Shell() {
           <View style={styles.flex}>
             <ChatList onPicked={() => setView('chat')} />
           </View>
-          <Divider />
-          <Drawer.Section showDivider={false} style={styles.nav}>
-            {ROUTES.slice(1).map((r) => (
-              <Drawer.Item
-                key={r.key}
-                label={r.title}
-                icon={view === r.key ? r.focusedIcon : r.unfocusedIcon}
-                active={view === r.key}
-                onPress={() => setView(r.key)}
-              />
-            ))}
-          </Drawer.Section>
+          <View style={[styles.nav, { borderTopColor: theme.colors.outlineVariant }]}>
+            {ROUTES.slice(1).map((r) => {
+              const on = view === r.key;
+              const count = holds[r.key]?.[0];
+              return (
+                <Pressable
+                  key={r.key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => setView(r.key)}
+                  style={({ pressed }) => [styles.navRow, (on || pressed) && { backgroundColor: on ? theme.colors.surface : theme.colors.surfaceDisabled },
+                    on && { borderColor: theme.colors.outlineVariant }]}
+                >
+                  <Icon source={on ? r.focusedIcon : r.unfocusedIcon} size={20} color={on ? theme.colors.onSurface : theme.colors.onSurfaceVariant} />
+                  <Text variant="labelLarge" style={[styles.flex, on && styles.brandText, { color: on ? theme.colors.onSurface : theme.colors.onSurfaceVariant }]}>{r.title}</Text>
+                  {!!count && <Text variant="labelMedium" style={{ color: theme.colors.onSurfaceVariant }}>{count.toLocaleString('en-GB')}</Text>}
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
         <View style={styles.flex}>
           {view === 'chat' && <ChatHeader />}
@@ -223,21 +235,20 @@ export function Shell() {
             <View style={styles.tiles}>
               {ROUTES.map((r) => {
                 const on = view === r.key;
-                const facts = memories.filter((m) => !m.until).length;
-                const count = r.key === 'memory' ? `${facts} ${facts === 1 ? 'fact' : 'facts'}`
-                  : r.key === 'notes' ? `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`
-                    : r.key === 'library' ? `${libraries.books.length} ${libraries.books.length === 1 ? 'file' : 'files'}` : '';
+                const count = holds[r.key] ? holds[r.key]!.join(' ') : '';
+                const ink = on ? theme.colors.onPrimary : theme.colors.onSurface;
                 return (
                   <Pressable
                     key={r.key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => go(r.key)}
                     style={({ pressed }) => [styles.tile, {
-                      backgroundColor: on ? theme.colors.secondaryContainer : pressed ? theme.colors.surfaceVariant : theme.colors.surface,
-                      borderColor: theme.colors.outlineVariant,
+                      // Where you are is the one dark tile, like the dark card a page gives its main action.
+                      backgroundColor: on ? theme.colors.primary : pressed ? theme.colors.surfaceVariant : theme.colors.surface,
+                      borderColor: on ? theme.colors.primary : theme.colors.outlineVariant,
                     }]}
                   >
-                    <Icon source={on ? r.focusedIcon : r.unfocusedIcon} size={22} color={on ? theme.colors.onSecondaryContainer : theme.colors.primary} />
-                    <Text variant="labelMedium" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={styles.tileText}>{r.title}</Text>
-                    {!!count && <Text variant="labelSmall" numberOfLines={1} style={{ color: theme.colors.onSurfaceVariant }}>{count}</Text>}
+                    <Icon source={on ? r.focusedIcon : r.unfocusedIcon} size={22} color={ink} />
+                    <Text variant="labelMedium" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={[styles.tileText, { color: ink }]}>{r.title}</Text>
+                    {!!count && <Text variant="labelSmall" numberOfLines={1} style={{ color: on ? theme.colors.onPrimary : theme.colors.onSurfaceVariant, opacity: on ? 0.72 : 1 }}>{count}</Text>}
                   </Pressable>
                 );
               })}
@@ -266,21 +277,25 @@ export function Shell() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   row: { flex: 1, flexDirection: 'row' },
-  sidebar: { width: 284, paddingTop: 18, borderRightWidth: StyleSheet.hairlineWidth },
+  sidebar: { width: 292, paddingTop: 18, borderRightWidth: StyleSheet.hairlineWidth },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 16 },
   brandIcon: { width: 30, height: 30, borderRadius: 9 },
   brandText: { fontFamily: FONT.semibold },
-  newChat: { marginHorizontal: 16, marginBottom: 10, borderRadius: 14 },
+  newChat: { marginHorizontal: 12, marginBottom: 10, borderRadius: 14 },
   newChatInner: { height: 44, justifyContent: 'flex-start' },
   newChatSmall: { margin: 0, width: 40, height: 40, borderRadius: 12 },
-  nav: { paddingVertical: 8 },
+  nav: { padding: 8, gap: 2, borderTopWidth: StyleSheet.hairlineWidth },
+  navRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 40, paddingHorizontal: 12, borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent',
+  },
   sheetRow: { flex: 1, flexDirection: 'row' },
   sheet: { width: '84%', maxWidth: 360 },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 10 },
-  pageBar: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 60, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
+  pageBar: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 56, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   // Five tiles share a phone's width, so they keep every pixel for their names: "Settings" has to fit at 360 wide.
-  tiles: { flexDirection: 'row', gap: 4, paddingHorizontal: 8, paddingBottom: 10 },
-  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 8, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  tiles: { flexDirection: 'row', gap: 4, paddingHorizontal: 8, paddingBottom: 12 },
+  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 9, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
   tileText: { fontFamily: FONT.medium, letterSpacing: 0 },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
 });

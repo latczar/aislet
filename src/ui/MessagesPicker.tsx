@@ -2,7 +2,8 @@
 // conversation. Only the choice goes with the message; the messages themselves are read when it's sent.
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { ActivityIndicator, Button, Chip, Dialog, Divider, List, Portal, Text, useTheme } from 'react-native-paper';
+import { ActivityIndicator, Button, Chip, Dialog, Divider, Portal, Text, useTheme } from 'react-native-paper';
+import { Row, RowIcon } from './rows';
 import { type Conversation, PERIODS, type Period, conversations, periodStart } from '../messages';
 import type { Message } from '../types';
 import { FONT } from './theme';
@@ -57,21 +58,21 @@ export function MessagesPicker({ visible, onDismiss, onPick }: {
               </Text>
             ) : (
               <>
-                <List.Item
+                <Row
                   title="Everything"
                   titleStyle={styles.rowTitle}
                   description={`${count(total)} in ${list.length} ${list.length === 1 ? 'chat' : 'chats'}`}
-                  left={(p) => <List.Icon {...p} icon="message-text-outline" color={theme.colors.primary} />}
+                  left={(p) => <RowIcon {...p} icon="message-text-outline" color={theme.colors.primary} />}
                   onPress={() => pick('', '', `all chats, ${when}`)}
                 />
                 {list.map((c) => (
                   <View key={`${c.app}|${c.name}`}>
                     <Divider />
-                    <List.Item
+                    <Row
                       title={c.name || 'Unnamed chat'}
                       titleNumberOfLines={1}
                       description={`${c.appLabel} · ${count(c.count)}`}
-                      left={(p) => <List.Icon {...p} icon="account-outline" />}
+                      left={(p) => <RowIcon {...p} icon="account-outline" />}
                       onPress={() => pick(c.app, c.name, `${c.appLabel}, ${c.name || 'unnamed chat'}, ${when}`)}
                     />
                   </View>

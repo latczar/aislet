@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, ScrollView, StyleSheet, View } from 'react-native';
-import { Button, Divider, IconButton, List, Surface, Text, useTheme } from 'react-native-paper';
+import { AppState, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Button, Divider, IconButton, Text, useTheme } from 'react-native-paper';
 import { type Reminder, cancelReminder, listReminders, remindersSupported, whenLabel } from '../reminders';
 import { useBackCloses } from './back';
 import { PageTitle } from './PageTitle';
 import { useStore } from '../store';
 import type { Note } from '../types';
-import { Field } from './Field';
 import { confirm, formatWhen } from './confirm';
-import { FONT } from './theme';
+import { FeatureCard, Pill, SectionLabel } from './libraryBits';
+import { Card, Empty, Row, RowIcon } from './rows';
+import { FONT, SPACE, STATUS_COLOURS } from './theme';
 
 function Editor({ note, onDone }: { note: Partial<Note>; onDone: () => void }) {
   const theme = useTheme();
@@ -23,20 +24,33 @@ function Editor({ note, onDone }: { note: Partial<Note>; onDone: () => void }) {
     onDone();
   }, [title, text, note, saveNote, onDone]);
   useBackCloses(true, keepAndClose);
+  const plain = Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null;
 
   return (
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
       <Text variant="headlineSmall" style={styles.h1}>{note.id ? 'Edit note' : 'New note'}</Text>
-      <Field mode="outlined" label="Title" value={title} onChangeText={setTitle} />
-      <Field
-        mode="outlined"
-        label="Note"
-        value={text}
-        onChangeText={setText}
-        multiline
-        style={styles.body}
-        placeholder="Anything you want your assistant to know: plans, lists, how-tos…"
-      />
+      {/* One sheet of paper: the title, a rule, then the note itself. */}
+      <Card>
+        <TextInput
+          style={[styles.titleBox, { color: theme.colors.onSurface }, plain]}
+          placeholder="Title"
+          placeholderTextColor={theme.colors.onSurfaceDisabled}
+          cursorColor={theme.colors.primary}
+          value={title}
+          onChangeText={setTitle}
+        />
+        <Divider />
+        <TextInput
+          style={[styles.body, { color: theme.colors.onSurface }, plain]}
+          placeholder="Anything you want your assistant to know: plans, lists, how-tos…"
+          placeholderTextColor={theme.colors.onSurfaceVariant}
+          cursorColor={theme.colors.primary}
+          value={text}
+          onChangeText={setText}
+          multiline
+          textAlignVertical="top"
+        />
+      </Card>
       <View style={styles.actions}>
         {note.id && (
           <Button
@@ -83,33 +97,35 @@ function RemindersCard() {
   }, [reload]);
   if (!remindersSupported || !items.length) return null;
   return (
-    <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
-      <List.Subheader>Reminders</List.Subheader>
-      {items.map((r) => (
-        <View key={r.id}>
-          <Divider />
-          <List.Item
-            style={styles.tight}
-            title={r.text}
-            titleNumberOfLines={2}
-            description={r.due ? 'Due now' : whenLabel(r.at)}
-            left={(p) => <List.Icon {...p} icon={r.due ? 'bell-ring-outline' : 'bell-outline'} />}
-            right={() => (
-              <IconButton
-                icon="check" accessibilityLabel={`Done: ${r.text}`}
-                onPress={() => { cancelReminder(r.id).catch(() => undefined).finally(reload); }}
-              />
-            )}
-          />
-        </View>
-      ))}
-    </Surface>
+    <View style={styles.group}>
+      <SectionLabel count={items.length}>Reminders</SectionLabel>
+      <Card>
+        {items.map((r, i) => (
+          <View key={r.id}>
+            {i > 0 && <Divider />}
+            <Row
+              title={r.text}
+              titleNumberOfLines={2}
+              description={r.due ? 'Due now' : whenLabel(r.at)}
+              // Amber only when it's due: the one row here that wants something from you.
+              left={(p) => <RowIcon {...p} icon={r.due ? 'bell-ring-outline' : 'bell-outline'} color={r.due ? STATUS_COLOURS.problem : undefined} />}
+              right={(p) => (
+                <IconButton
+                  icon="check" size={20} style={[p.style, styles.done]} iconColor={theme.colors.onSurfaceVariant}
+                  accessibilityLabel={`Done: ${r.text}`}
+                  onPress={() => { cancelReminder(r.id).catch(() => undefined).finally(reload); }}
+                />
+              )}
+            />
+          </View>
+        ))}
+      </Card>
+    </View>
   );
 }
 
 /** `open` is the id of a note to open straight away (one the Library's search found); `onOpened` says it's been taken. */
 export function NotesView({ inBar, open, onOpened }: { inBar?: boolean; open?: string | null; onOpened?: () => void }) {
-  const theme = useTheme();
   const { notes } = useStore();
   const [editing, setEditing] = useState<Partial<Note> | null>(null);
   useEffect(() => {
@@ -123,49 +139,46 @@ export function NotesView({ inBar, open, onOpened }: { inBar?: boolean; open?: s
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
-      <View style={styles.header}>
-        <View style={styles.flex}>
-          <PageTitle inBar={inBar}>Notes</PageTitle>
-          <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-            Your assistant searches these when they help answer you.
-          </Text>
-        </View>
-        <Button mode="contained" icon="plus" onPress={() => setEditing({})}>New note</Button>
-      </View>
+      <PageTitle inBar={inBar}>Notes</PageTitle>
+      <FeatureCard icon="note-edit-outline" title="Things worth keeping" about="Your assistant searches these when they help answer you.">
+        <Pill icon="plus" label="New note" onPress={() => setEditing({})} />
+      </FeatureCard>
       <RemindersCard />
-      <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
-        {notes.length === 0 ? (
-          <Text variant="bodyMedium" style={[styles.empty, { color: theme.colors.onSurfaceVariant }]}>
-            No notes yet. Add things like routines, plans or lists you want it to know.
-          </Text>
-        ) : (
-          notes.map((n, i) => (
-            <View key={n.id}>
-              {i > 0 && <Divider />}
-              <List.Item
-                style={styles.tight}
-                title={n.title}
-                description={`${formatWhen(n.updated)} · ${n.text.replace(/\s+/g, ' ').slice(0, 80)}`}
-                descriptionNumberOfLines={1}
-                left={(p) => <List.Icon {...p} icon="note-text-outline" />}
-                onPress={() => setEditing(n)}
-              />
-            </View>
-          ))
-        )}
-      </Surface>
+      {notes.length === 0 ? (
+        <Card>
+          <Empty icon="note-text-outline" title="No notes yet" about="Add things like routines, plans or lists you want it to know." />
+        </Card>
+      ) : (
+        <View style={styles.group}>
+          <SectionLabel count={notes.length}>Your notes</SectionLabel>
+          <Card>
+            {notes.map((n, i) => (
+              <View key={n.id}>
+                {i > 0 && <Divider style={styles.inset} />}
+                <Row
+                  title={n.title}
+                  description={`${formatWhen(n.updated)} · ${n.text.replace(/\s+/g, ' ').slice(0, 80)}`}
+                  descriptionNumberOfLines={1}
+                  left={(p) => <RowIcon {...p} icon="note-text-outline" />}
+                  onPress={() => setEditing(n)}
+                />
+              </View>
+            ))}
+          </Card>
+        </View>
+      )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 16, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
+  page: { padding: SPACE.page, gap: SPACE.gap, width: '100%', maxWidth: 760, alignSelf: 'center' },
   h1: { fontFamily: FONT.semibold },
-  card: { borderRadius: 16, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
-  tight: { paddingVertical: 4 }, // half Paper's own row padding, like Row in rows.tsx
-  body: { minHeight: 240 },
+  group: { gap: 6 },
+  inset: { marginLeft: 62 },
+  done: { margin: 0 },
+  titleBox: { fontFamily: FONT.semibold, fontSize: 18, paddingHorizontal: 16, paddingVertical: 12, minHeight: 50 },
+  body: { fontFamily: FONT.regular, fontSize: 16, lineHeight: 24, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14, minHeight: 240 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   flex: { flex: 1 },
-  empty: { padding: 16 },
 });

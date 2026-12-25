@@ -19,7 +19,7 @@ import { FeatureCard, FileBadge, IconBadge, Marked, Pill, SectionLabel, Shelf, e
 import { PageTitle } from './PageTitle';
 import { Quiz, QuizCard, Revisit, useMisses } from './Quiz';
 import { Reader, useReadingPlace } from './Reader';
-import { Row } from './rows';
+import { Row, RowIcon } from './rows';
 import { FONT } from './theme';
 
 /** Your own files are listed one by one up to this many (anything needing attention first); the rest are counted. */
@@ -378,7 +378,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
             <Row
               title={!place ? 'Read' : place < 100 ? 'Carry on reading' : 'Read again'}
               description={!place ? 'The words of this file, start to finish. Aislet keeps your place.' : place < 100 ? `You're ${place}% of the way through.` : "You've read this to the end."}
-              left={(p) => <List.Icon {...p} icon="book-open-page-variant-outline" />}
+              left={(p) => <RowIcon {...p} icon="book-open-page-variant-outline" />}
               right={(p) => <List.Icon {...p} icon="chevron-right" />}
               onPress={() => { tap(); setReader({ path: book.path, again: place === 100 }); }}
             />
@@ -389,7 +389,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
               <Row
                 title="Open in another app"
                 description={phone ? 'As it was made, with its layout and pictures, in your reader app.' : 'As it was made, in the app your laptop opens it with.'}
-                left={(p) => <List.Icon {...p} icon="open-in-new" />}
+                left={(p) => <RowIcon {...p} icon="open-in-new" />}
                 onPress={() => openFile(book)}
               />
             </>
@@ -459,7 +459,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
               <Row
                 title="Delete this library"
                 description={`Frees ${formatSize(book.size)}. You can download it again from library.kiwix.org.`}
-                left={(p) => <List.Icon {...p} icon="trash-can-outline" />}
+                left={(p) => <RowIcon {...p} icon="trash-can-outline" />}
                 right={(p) => (
                   <Button
                     mode="contained-tonal" compact style={p.style} textColor={theme.colors.error}
@@ -490,7 +490,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         description={libraries.lostAccess
           ? '"All files access" has been switched off, so your library isn\'t being searched. Allow it again to use it.'
           : `Aislet keeps your library in ${LIBRARY_FOLDER} on your phone, where your Files app can reach it too. That needs "All files access".`}
-        left={(p) => <List.Icon {...p} icon="folder-key-outline" />}
+        left={(p) => <RowIcon {...p} icon="folder-key-outline" />}
         right={(p) => <Button mode="contained" compact style={p.style} onPress={() => allowLibraries().catch((e) => setToast((e as Error).message))}>Allow</Button>}
       />,
     );
@@ -501,7 +501,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         key="off"
         title="Your library is switched off"
         description="New files aren't read and chats don't use it. You can switch it on again here."
-        left={(p) => <List.Icon {...p} icon="bookshelf" />}
+        left={(p) => <RowIcon {...p} icon="bookshelf" />}
         right={(p) => (
           <Button
             mode="contained-tonal" compact style={p.style}
@@ -522,7 +522,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         key="skipped"
         title={`${skipped.toLocaleString('en-GB')} ${skipped === 1 ? "file wasn't" : "files weren't"} read`}
         description="There are too many files in the library folder. Move some to another folder."
-        left={(p) => <List.Icon {...p} icon="alert-circle-outline" color={theme.colors.error} />}
+        left={(p) => <RowIcon {...p} icon="alert-circle-outline" color={theme.colors.error} />}
       />,
     );
   }
@@ -532,7 +532,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         key="problem"
         title="Your files couldn't be read"
         description={problem}
-        left={(p) => <List.Icon {...p} icon="alert-circle-outline" color={theme.colors.error} />}
+        left={(p) => <RowIcon {...p} icon="alert-circle-outline" color={theme.colors.error} />}
         right={(p) => <Button mode="contained-tonal" compact style={p.style} onPress={() => refreshLibraries()}>Try again</Button>}
       />,
     );
@@ -544,7 +544,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         key="move"
         title={fromKiwix ? `Move ${what} from Kiwix` : `Move ${what} into Aislet`}
         description={`${elsewhere.map((b) => b.title).join(', ')}. They're moved, not copied, so no extra space is used.`}
-        left={(p) => <List.Icon {...p} icon="folder-move-outline" />}
+        left={(p) => <RowIcon {...p} icon="folder-move-outline" />}
         right={(p) => (
           <Button
             mode="contained-tonal" compact style={p.style} loading={moving} disabled={moving}
@@ -573,10 +573,12 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   }
   const nothing = access && books.length === 0 && elsewhere.length === 0 && !problem;
   const home = !quiz && !asked && !book; // the page as it opens: nothing searched, no file open, no quiz running
-  const counts = [
-    own.length ? `${own.length.toLocaleString('en-GB')} ${own.length === 1 ? 'file' : 'files'}` : '',
-    kiwix.length ? `${kiwix.length} offline ${kiwix.length === 1 ? 'library' : 'libraries'}` : '',
-  ].filter(Boolean).join(' · ');
+  // One short headline. With both kinds, your files lead, the libraries follow in the small line and the
+  // tagline gets the full width below, so nothing wraps beside the button on a phone.
+  const filesLine = own.length ? `${own.length.toLocaleString('en-GB')} ${own.length === 1 ? 'file' : 'files'}` : '';
+  const librariesLine = kiwix.length ? `${kiwix.length} offline ${kiwix.length === 1 ? 'library' : 'libraries'}` : '';
+  const also = filesLine && librariesLine ? `Plus ${librariesLine}.` : '';
+  const tagline = reading ? 'Reading new files…' : 'Answers name the file they\u00A0used.';
 
   if (reader && openBook) {
     return (
@@ -595,8 +597,8 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         {home && (
           <View style={styles.header}>
             <View style={styles.flex}>
-              <Text variant={inBar ? 'titleLarge' : 'titleMedium'} style={styles.headline}>{counts || 'Your library'}</Text>
-              <Text variant="bodySmall" style={muted}>{reading ? 'Reading new files…' : 'Answers name the file they used.'}</Text>
+              <Text variant={inBar ? 'titleLarge' : 'titleMedium'} style={styles.headline}>{filesLine || librariesLine || 'Your library'}</Text>
+              <Text variant="bodySmall" style={muted}>{also || tagline}</Text>
             </View>
             {nothing ? null // the empty library's own card has the button
               : addLibraryFiles && access
@@ -604,6 +606,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
                 : openLibraryFolder && folder
                   ? <Button mode="contained" icon="folder-open-outline" onPress={openFolder}>Open folder</Button>
                   : null}
+            {!!also && <Text variant="bodySmall" style={[muted, styles.tagline]}>{tagline}</Text>}
           </View>
         )}
 
@@ -702,6 +705,7 @@ const styles = StyleSheet.create({
   page: { padding: 16, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
   headline: { fontFamily: FONT.semibold },
+  tagline: { flexBasis: '100%', marginTop: -8 },
   hero: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   back: { margin: 0, marginLeft: -8, marginRight: -4 },
   card: { borderRadius: 18, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },

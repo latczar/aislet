@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { Button, Icon, IconButton, List, Searchbar, Surface, Text, TouchableRipple, useTheme } from 'react-native-paper';
+import { Button, Icon, IconButton, Searchbar, Surface, Text, TouchableRipple, useTheme } from 'react-native-paper';
 import { type ChatIndex, findChats } from '../brain';
 import { useStore } from '../store';
 import type { ChatSummary } from '../types';
 import { tap } from './actions';
 import { confirm } from './confirm';
+import { Row, RowIcon } from './rows';
 import { registerFocus } from './shortcuts';
 import { FONT } from './theme';
 
@@ -34,6 +35,8 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
   // The chat whose choices are showing (phone). It stays set while the dialog closes, so its rows don't empty first.
   const [picked, setPicked] = useState<ChatSummary | null>(null);
   const [choosing, setChoosing] = useState(false);
+  // The row under the mouse (laptop): its buttons show only then, and on the open chat, so titles keep the room.
+  const [hovered, setHovered] = useState<string | null>(null);
   const choose = (c: ChatSummary) => { tap(); setPicked(c); setChoosing(true); };
   const q = query.trim().toLowerCase();
   // What the chats say, read once when a search starts and again when a chat changes: typing only filters it.
@@ -64,21 +67,25 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
   }, [chats, q, index]);
   const muted = { color: theme.colors.onSurfaceVariant };
 
-  const row = (c: ChatSummary) => (
+  const row = (c: ChatSummary) => {
+    const open = c.id === chat?.id;
+    const tools = POINTER && (open || hovered === c.id);
+    return (
     <TouchableRipple
       key={c.id}
       onPress={() => { openChat(c.id); onPicked?.(); }}
       onLongPress={POINTER ? undefined : () => choose(c)}
-      style={[styles.row, c.id === chat?.id && { backgroundColor: theme.colors.secondaryContainer }]}
+      {...(POINTER ? { onHoverIn: () => setHovered(c.id), onHoverOut: () => setHovered((h) => (h === c.id ? null : h)) } : null)}
+      style={[styles.row, open && { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}
       borderless
     >
       <View style={styles.rowInner}>
         <View style={styles.title}>
-          <Text variant="bodyMedium" numberOfLines={1} style={c.archived && muted}>{c.title}</Text>
+          <Text variant="bodyMedium" numberOfLines={1} style={[open && styles.openTitle, c.archived && muted]}>{c.title}</Text>
           {!!inside[c.id] && <Text variant="bodySmall" numberOfLines={1} style={muted}>{inside[c.id]}</Text>}
         </View>
-        {!POINTER && c.pinned && !c.archived && (
-          <View style={styles.pinMark}><Icon source="pin" size={15} color={theme.colors.primary} /></View>
+        {!tools && c.pinned && !c.archived && (
+          <View style={styles.pinMark}><Icon source="pin" size={15} color={theme.colors.onSurfaceVariant} /></View>
         )}
         {!POINTER && (
           <IconButton
@@ -90,29 +97,29 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
             onPress={() => choose(c)}
           />
         )}
-        {POINTER && !c.archived && (
+        {tools && !c.archived && (
           <IconButton
             icon={c.pinned ? 'pin' : 'pin-outline'}
-            size={17}
+            size={16}
             iconColor={c.pinned ? theme.colors.primary : theme.colors.onSurfaceVariant}
-            style={styles.rowAction}
+            style={styles.rowTool}
             accessibilityLabel={c.pinned ? 'Unpin chat' : 'Pin chat'}
             onPress={() => { tap(); pinChat(c.id, !c.pinned); }}
           />
         )}
-        {POINTER && <IconButton
+        {tools && <IconButton
           icon={c.archived ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'}
-          size={17}
+          size={16}
           iconColor={theme.colors.onSurfaceVariant}
-          style={styles.rowAction}
+          style={styles.rowTool}
           accessibilityLabel={c.archived ? 'Unarchive chat' : 'Archive chat'}
           onPress={() => { tap(); archiveChats([c.id], !c.archived); }}
         />}
-        {POINTER && <IconButton
+        {tools && <IconButton
           icon="trash-can-outline"
-          size={17}
+          size={16}
           iconColor={theme.colors.onSurfaceVariant}
-          style={styles.rowAction}
+          style={styles.rowTool}
           accessibilityLabel="Delete chat"
           onPress={async () => {
             if (await confirm('Delete this chat?', c.title)) deleteChat(c.id);
@@ -120,7 +127,8 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
         />}
       </View>
     </TouchableRipple>
-  );
+    );
+  };
 
   return (
     <View style={styles.flex}>
@@ -131,7 +139,7 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
             placeholder="Search chats"
             value={query}
             onChangeText={setQuery}
-            style={[styles.search, { backgroundColor: theme.colors.surfaceVariant }]}
+            style={[styles.search, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}
             inputStyle={styles.searchInput}
             elevation={0}
           />
@@ -149,7 +157,7 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
           )}
           {groups.map(([label, list]) => (
             <View key={label}>
-              <Text variant="labelMedium" style={[styles.section, muted]}>{label}</Text>
+              <Text variant="labelMedium" style={[styles.section, styles.sectionText, muted]}>{label}</Text>
               {list.map(row)}
             </View>
           ))}
@@ -163,7 +171,7 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
                   accessibilityRole="button"
                   accessibilityLabel={`${showArchived ? 'Hide' : 'Show'} archived chats`}
                 >
-                  <Text variant="labelMedium" style={muted}>
+                  <Text variant="labelMedium" style={[styles.sectionText, muted]}>
                     Archived ({archived.length}) {showArchived ? '▾' : '▸'}
                   </Text>
                 </TouchableRipple>
@@ -186,28 +194,28 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
           <Surface elevation={3} style={[styles.choices, { backgroundColor: theme.colors.elevation.level3 }]}>
             <Text variant="titleMedium" numberOfLines={2} style={styles.choicesTitle}>{picked?.title}</Text>
             {picked && !picked.archived && (
-              <List.Item
+              <Row
                 title={picked.pinned ? 'Unpin' : 'Pin to the top'}
                 accessibilityLabel={picked.pinned ? 'Unpin chat' : 'Pin chat'}
-                left={(p) => <List.Icon {...p} icon={picked.pinned ? 'pin-off-outline' : 'pin-outline'} />}
+                left={(p) => <RowIcon {...p} icon={picked.pinned ? 'pin-off-outline' : 'pin-outline'} />}
                 onPress={() => { setChoosing(false); pinChat(picked.id, !picked.pinned); }}
               />
             )}
             {picked && (
-              <List.Item
+              <Row
                 title={picked.archived ? 'Unarchive' : 'Archive'}
                 accessibilityLabel={picked.archived ? 'Unarchive chat' : 'Archive chat'}
                 description={picked.archived ? undefined : 'Kept, but out of the list'}
-                left={(p) => <List.Icon {...p} icon={picked.archived ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'} />}
+                left={(p) => <RowIcon {...p} icon={picked.archived ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'} />}
                 onPress={() => { setChoosing(false); archiveChats([picked.id], !picked.archived); }}
               />
             )}
             {picked && (
-              <List.Item
+              <Row
                 title="Delete"
                 accessibilityLabel="Delete chat"
                 titleStyle={{ color: theme.colors.error }}
-                left={(p) => <List.Icon {...p} icon="trash-can-outline" color={theme.colors.error} />}
+                left={(p) => <RowIcon {...p} icon="trash-can-outline" color={theme.colors.error} />}
                 onPress={async () => {
                   setChoosing(false);
                   if (await confirm('Delete this chat?', picked.title)) deleteChat(picked.id);
@@ -225,19 +233,22 @@ export function ChatList({ onPicked, action }: { onPicked?: () => void; action?:
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 12, marginBottom: 6 },
-  search: { flex: 1, height: 40, borderRadius: 12 },
+  search: { flex: 1, height: 40, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
   searchInput: { minHeight: 40, fontSize: 14, paddingVertical: 0 },
   list: { paddingHorizontal: 8, paddingBottom: 12 },
-  section: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 2 },
-  row: { borderRadius: 12 },
+  section: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 },
+  sectionText: { fontFamily: FONT.semibold, letterSpacing: 0.2 },
+  row: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
   rowInner: { flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4, minHeight: 40 },
   title: { flex: 1, paddingVertical: 4 },
+  openTitle: { fontFamily: FONT.medium },
   rowAction: { margin: 0 },
-  pinMark: { paddingHorizontal: 4 },
+  rowTool: { margin: 0, width: 30, height: 30 },
+  pinMark: { paddingHorizontal: 6 },
   backdrop: { backgroundColor: 'rgba(0,0,0,0.4)' },
   choicesWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   choices: { width: '100%', maxWidth: 420, borderRadius: 24, paddingTop: 20, paddingBottom: 8 },
-  choicesTitle: { fontFamily: FONT.semibold, paddingHorizontal: 24, paddingBottom: 8 },
+  choicesTitle: { fontFamily: FONT.semibold, paddingHorizontal: 20, paddingBottom: 8 },
   cancel: { alignSelf: 'flex-end', marginRight: 12, marginTop: 4 },
   empty: { padding: 16 },
   archivedHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8 },

@@ -10,8 +10,9 @@ import { Field } from './Field';
 import { formatSize } from './confirm';
 import { cancelDownload, startDownload, useDownload } from './downloads';
 import { useKeyboardInset } from './keyboard';
+import { IconBadge } from './libraryBits';
 import { ScanPair } from './ScanPair';
-import { FONT, STATUS_COLOURS } from './theme';
+import { FONT, RADIUS, STATUS_COLOURS } from './theme';
 
 function Step({ n, of }: { n: number; of: number }) {
   const theme = useTheme();
@@ -39,9 +40,10 @@ function GetModel({ onDone }: { onDone: () => void }) {
       <View style={styles.block}>
         <Text variant="headlineSmall" style={styles.title}>Check the AI is ready</Text>
         <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
-          <View style={styles.row}>
+          <View style={styles.head}>
+            <IconBadge icon="laptop" size={40} />
+            <Text variant="titleMedium" style={styles.headText}>{status?.label ?? 'Checking…'}</Text>
             <View style={[styles.dot, { backgroundColor: status?.ready ? STATUS_COLOURS.ready : !status || status.starting ? STATUS_COLOURS.checking : STATUS_COLOURS.problem }]} />
-            <Text variant="titleMedium" style={{ fontFamily: FONT.medium, flex: 1 }}>{status?.label ?? 'Checking…'}</Text>
           </View>
           <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
             {status?.ready
@@ -67,7 +69,10 @@ function GetModel({ onDone }: { onDone: () => void }) {
       <Text variant="bodyLarge" style={muted}>Choose where it runs. You can use both, and change this later in Settings.</Text>
       {model && (
         <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
-          <Text variant="titleMedium" style={{ fontFamily: FONT.semibold }}>On this phone</Text>
+          <View style={styles.head}>
+            <IconBadge icon="cellphone" size={40} />
+            <Text variant="titleMedium" style={styles.headText}>On this phone</Text>
+          </View>
           <Text variant="bodyMedium" style={muted}>
             {model.name}, {formatSize(model.size)}, chosen to suit this phone. Download it once on Wi-Fi; after that it works anywhere, even with no signal.
           </Text>
@@ -88,7 +93,10 @@ function GetModel({ onDone }: { onDone: () => void }) {
         </Surface>
       )}
       <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
-        <Text variant="titleMedium" style={{ fontFamily: FONT.semibold }}>On your laptop</Text>
+        <View style={styles.head}>
+          <IconBadge icon="laptop" size={40} />
+          <Text variant="titleMedium" style={styles.headText}>On your laptop</Text>
+        </View>
         {paired ? (
           <View style={styles.row}>
             <View style={[styles.dot, { backgroundColor: status?.ready ? STATUS_COLOURS.ready : STATUS_COLOURS.checking }]} />
@@ -166,7 +174,9 @@ const styles = StyleSheet.create({
   block: { gap: 18 },
   logo: { width: 72, height: 72, borderRadius: 20 },
   title: { fontFamily: FONT.semibold },
-  card: { borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, padding: 18, gap: 10 },
+  card: { borderRadius: RADIUS.card, borderWidth: StyleSheet.hairlineWidth, padding: 16, gap: 10 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headText: { fontFamily: FONT.semibold, flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   dot: { width: 10, height: 10, borderRadius: 5 },

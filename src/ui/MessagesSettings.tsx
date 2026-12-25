@@ -3,14 +3,14 @@
 // not in the app's settings, so it is never synced, exported or backed up.
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
-import { Button, Checkbox, Chip, Divider, List, Switch, Text, useTheme } from 'react-native-paper';
+import { Button, Checkbox, Chip, Divider, Switch, Text, useTheme } from 'react-native-paper';
 import {
   KEEP_DAYS, type MessageApp, type MessageSettings, clearMessages, configureMessages, keptMessages, messageAccess,
   messageApps, messageSettings, openAppInfo, openMessageAccess,
 } from '../messages';
 import { tap } from './actions';
 import { confirm } from './confirm';
-import { Row } from './rows';
+import { Row, RowIcon } from './rows';
 
 export function MessagesSettings({ onToast }: { onToast: (message: string) => void }) {
   const theme = useTheme();
@@ -66,7 +66,7 @@ export function MessagesSettings({ onToast }: { onToast: (message: string) => vo
       <Row
         title="Read messages"
         description="Keeps a copy of new messages from the apps you choose, on this phone only, so a chat can summarise them when you ask."
-        left={(p) => <List.Icon {...p} icon="message-text-outline" />}
+        left={(p) => <RowIcon {...p} icon="message-text-outline" />}
         right={(p) => <Switch style={p.style} value={settings.on} onValueChange={toggle} accessibilityLabel="Read messages" />}
       />
       {settings.on && !access && (
@@ -76,7 +76,7 @@ export function MessagesSettings({ onToast }: { onToast: (message: string) => vo
             title="Allow notification access"
             description={'Android has to allow this for Aislet. If the switch there is greyed out, open App info, tap the three dots at the top right, choose "Allow restricted settings", then come back and try again.'}
             descriptionNumberOfLines={6}
-            left={(p) => <List.Icon {...p} icon="shield-key-outline" color={theme.colors.error} />}
+            left={(p) => <RowIcon {...p} icon="shield-key-outline" color={theme.colors.error} />}
           />
           <View style={styles.buttons}>
             <Button mode="contained-tonal" compact onPress={() => { tap(); openMessageAccess(); }}>Open notification access</Button>
@@ -123,7 +123,7 @@ export function MessagesSettings({ onToast }: { onToast: (message: string) => vo
           <Row
             title="Delete kept messages"
             description={kept ? `${count(kept)} kept on this phone` : 'None kept at the moment'}
-            left={(p) => <List.Icon {...p} icon="trash-can-outline" />}
+            left={(p) => <RowIcon {...p} icon="trash-can-outline" />}
             right={(p) => (
               <Button
                 mode="contained-tonal" compact style={p.style} disabled={!kept}

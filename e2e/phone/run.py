@@ -218,22 +218,31 @@ class Node:
         return self.text or self.desc
 
 
+def read_screen() -> list[Node] | None:
+    """One try at reading the screen. None when uiautomator can't: it waits for an idle screen, so a spinner that
+    keeps turning (Tidying, say) can hold it off for as long as the work takes."""
+    raw = adb('exec-out', 'uiautomator', 'dump', '/dev/tty', timeout=40, check=False)
+    start, end = raw.find('<?xml'), raw.rfind('</hierarchy>')
+    if start < 0 or end <= start:
+        return None
+    root = ET.fromstring(raw[start:end + len('</hierarchy>')])
+    nodes = []
+    for n in root.iter('node'):
+        b = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', n.get('bounds', ''))
+        if not b:
+            continue
+        nodes.append(Node(
+            n.get('text', ''), n.get('content-desc', ''), n.get('class', ''), n.get('checked') == 'true',
+            n.get('enabled') == 'true', n.get('focused') == 'true', n.get('clickable') == 'true', *map(int, b.groups()),
+        ))
+    return nodes
+
+
 def screen() -> list[Node]:
     """Everything uiautomator can see in the app's window."""
     for attempt in range(6):
-        raw = adb('exec-out', 'uiautomator', 'dump', '/dev/tty', timeout=40, check=False)
-        start, end = raw.find('<?xml'), raw.rfind('</hierarchy>')
-        if start >= 0 and end > start:
-            root = ET.fromstring(raw[start:end + len('</hierarchy>')])
-            nodes = []
-            for n in root.iter('node'):
-                b = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', n.get('bounds', ''))
-                if not b:
-                    continue
-                nodes.append(Node(
-                    n.get('text', ''), n.get('content-desc', ''), n.get('class', ''), n.get('checked') == 'true',
-                    n.get('enabled') == 'true', n.get('focused') == 'true', n.get('clickable') == 'true', *map(int, b.groups()),
-                ))
+        nodes = read_screen()
+        if nodes is not None:
             return nodes
         time.sleep(0.5 + attempt * 0.3)  # uiautomator waits for an idle screen; animations can delay it
     raise CheckFailed('could not read the screen (uiautomator dump failed)')
@@ -317,6 +326,18 @@ def scroll_to_top() -> None:
     time.sleep(0.5)
 
 
+def menu_shows(name: str, timeout: float = 5) -> bool:
+    """Whether the open menu, or the tile wanted from it, shows within this long of tapping Menu."""
+    end = time.time() + timeout
+    while True:
+        nodes = screen()
+        if find(nodes, desc='Close menu') or find(nodes, text=name):
+            return True
+        if time.time() > end:
+            return False
+        time.sleep(0.4)
+
+
 def go_tab(name: str) -> None:
     """Open Chat, Memory, Notes, Library or Settings from the menu (☰). Its tiles sit above the chat list, so a chat
     with the same title can't be mistaken for one."""
@@ -324,6 +345,12 @@ def go_tab(name: str) -> None:
     if not find(screen(), desc='Close menu'):
         tap(wait_for('the Menu button', desc='Menu'))
         time.sleep(0.8)
+        if not menu_shows(name):
+            # A tap can be lost: a notification dropping down over the button is one way. Try once more, and say so,
+            # so a run shows how often it happens.
+            print(f'  note: the menu did not open within 5 s of tapping Menu (on the way to {name}); tapping Menu once more', file=sys.stderr)
+            tap(wait_for('the Menu button', desc='Menu'))
+            time.sleep(0.8)
     wait_for(f'{name} in the menu', text=name)
     item = min(find(screen(), text=name), key=lambda n: n.cy)
     tap(item)
@@ -435,18 +462,27 @@ def open_memory_tools() -> None:
 
 def save_evidence(name: str) -> None:
     """A screenshot and screen dump for a failed check: the screen as it was when the check gave up, if that was
-    kept, else as it is now."""
+    kept, else as it is now. The app's own recent log goes beside them, for a failure a picture can't explain.
+    All of it is private (the folder is git-ignored): never quote from it."""
     OUT.mkdir(exist_ok=True)
+    stamp = moment.stamp if moment else time.strftime('%H%M%S')
     try:
         if moment:
-            stamp, png, xml = moment.stamp, moment.png, moment.xml
+            png, xml = moment.png, moment.xml
         else:
-            stamp = time.strftime('%H%M%S')
             png = subprocess.run([os.environ.get('ADB', 'adb'), 'exec-out', 'screencap', '-p'], capture_output=True, timeout=20).stdout
             xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty', timeout=40, check=False)
         (OUT / f'{stamp}-{name}.png').write_bytes(png)
         (OUT / f'{stamp}-{name}.xml').write_text(xml, encoding='utf-8')
     except Exception:  # evidence is best effort
+        pass
+    try:  # run directly, not through adb(): a CheckFailed raised here would replace the kept moment
+        def run(*args: str) -> bytes:
+            return subprocess.run([os.environ.get('ADB', 'adb'), *args], capture_output=True, timeout=20).stdout
+        pid = run('shell', 'pidof', PKG).decode('utf-8', 'replace').split()
+        if pid:
+            (OUT / f'{stamp}-{name}.log').write_bytes(run('logcat', '-d', '-t', '400', f'--pid={pid[0]}'))
+    except Exception:
         pass
 
 
@@ -902,7 +938,12 @@ def check_memory() -> str:
         tap(tidy)
         end = time.time() + 180
         while True:
-            nodes = screen()
+            nodes = read_screen()  # the Tidying spinner can keep the screen from being read until it has finished
+            if nodes is None:
+                if time.time() > end:
+                    raise CheckFailed('tidy up took longer than 180 s')
+                time.sleep(1)
+                continue
             if find(nodes, text='Suggested changes'):
                 if started_empty:
                     apply = [n for n in nodes if n.text.startswith('Apply')]

@@ -4,7 +4,7 @@ import {
   type ScrollViewInstance, StyleSheet, TextInput,
   type TextInputInstance, View, useWindowDimensions,
 } from 'react-native';
-import { ActivityIndicator, Button, Chip, Icon, IconButton, Menu, ProgressBar, Snackbar, Surface, Text, useTheme } from 'react-native-paper';
+import { ActivityIndicator, Button, Chip, Divider, Icon, IconButton, Menu, ProgressBar, Snackbar, Surface, Text, useTheme } from 'react-native-paper';
 import { personalStarters, titleFrom, worthKeeping } from '../brain';
 import { type DeviceAction, actionsSupported, describe, parseActions, runAction, shownText } from '../deviceActions';
 import { engine } from '../engine';
@@ -16,8 +16,10 @@ import { copy, isSpeaking, speak, stopSpeaking, tap } from './actions';
 import { cameraSupported, pickDocument, pickPhoto, readBase64, readText } from './attach';
 import { formatSize } from './confirm';
 import { cancelDownload, startDownload, useDownload } from './downloads';
+import { FeatureCard, IconBadge, Pill, SectionLabel } from './libraryBits';
 import { Markdown, drafts, linkSite, openLink } from './Markdown';
-import { FONT, MINE, STATUS_COLOURS } from './theme';
+import { Card } from './rows';
+import { FACT_COLOURS, FONT, MINE, RADIUS, STATUS_COLOURS } from './theme';
 import type { Incoming } from './share';
 import { registerFocus } from './shortcuts';
 import { useVoice, voiceSupported } from './voice';
@@ -169,24 +171,41 @@ function Welcome({ onOpenSettings }: { onOpenSettings: () => void }) {
   const ideas = useMemo(someIdeas, []);
   const muted = { color: theme.colors.onSurfaceVariant };
   const card = { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant };
-  const row = (key: string, icon: string, title: string, sub: string, onPress: () => void, disabled = false) => (
+  // A starter made from a goal or a project wears that kind of fact's colour, as it does on the Memory page.
+  const colourOf = (icon: string) => {
+    const kind = icon === 'flag-outline' ? 'goals' : icon === 'briefcase-outline' ? 'projects' : '';
+    return kind ? FACT_COLOURS[kind][theme.dark ? 1 : 0] : undefined;
+  };
+  /** One row in a card of things to start from: a badge, a title over a line, or a title with a time beside it. */
+  const row = (key: string, icon: string, title: string, sub: string, onPress: () => void, disabled = false, aside = '') => (
     <Pressable
       key={key} disabled={disabled} onPress={() => { tap(); onPress(); }}
-      style={({ pressed }) => [styles.homeRow, card, pressed && { backgroundColor: theme.colors.surfaceVariant }, disabled && styles.dim]}
+      style={({ pressed }) => [styles.homeRow, pressed && { backgroundColor: theme.colors.surfaceVariant }, disabled && styles.dim]}
     >
-      <Icon source={icon} size={20} color={theme.colors.primary} />
+      <IconBadge icon={icon} colour={colourOf(icon)} size={36} />
       <View style={styles.flex}>
-        <Text variant="titleSmall" numberOfLines={1} style={{ fontFamily: FONT.semibold }}>{title}</Text>
-        <Text variant="bodySmall" numberOfLines={1} style={muted}>{sub}</Text>
+        <Text variant="titleSmall" numberOfLines={1} style={styles.homeTitle}>{title}</Text>
+        {!!sub && <Text variant="bodySmall" numberOfLines={1} style={muted}>{sub}</Text>}
       </View>
+      {!!aside && <Text variant="labelMedium" style={muted}>{aside}</Text>}
     </Pressable>
+  );
+  const rows = (list: React.ReactNode[]) => (
+    <Card>
+      {list.map((r, i) => (
+        <View key={i}>
+          {i > 0 && <Divider style={styles.homeInset} />}
+          {r}
+        </View>
+      ))}
+    </Card>
   );
   return (
     <View style={styles.home}>
       <View style={styles.homeHead}>
         <Image source={require('../../assets/icon.png')} style={styles.homeLogo} />
         <View style={styles.flex}>
-          <Text variant="titleLarge" style={styles.homeGreeting}>{greeting(settings.name)}</Text>
+          <Text variant="headlineSmall" style={styles.homeGreeting}>{greeting(settings.name)}</Text>
           <Text variant="bodyMedium" style={muted}>Everything stays on this device.</Text>
         </View>
       </View>
@@ -203,28 +222,28 @@ function Welcome({ onOpenSettings }: { onOpenSettings: () => void }) {
       ) : (
         <>
           {knowsLittle && (
-            <View style={styles.homeGroup}>
-              {row('interview', INTERVIEW.icon, INTERVIEW.title, 'A short chat so it can suggest things for you', startInterview, !ready)}
-            </View>
+            <FeatureCard icon={INTERVIEW.icon} title={INTERVIEW.title} about="A short chat so it can suggest things for you">
+              <Pill icon="play" label="Start" disabled={!ready} accessibilityLabel="Start Get to know me" onPress={() => { tap(); startInterview(); }} />
+            </FeatureCard>
           )}
           {forYou.length > 0 && (
             <View style={styles.homeGroup}>
-              <Text variant="labelLarge" style={muted}>For you</Text>
-              {forYou.map((s) => row(s.title, s.icon, s.title, s.sub, () => send(s.prompt), !ready))}
+              <SectionLabel>For you</SectionLabel>
+              {rows(forYou.map((s) => row(s.title, s.icon, s.title, s.sub, () => send(s.prompt), !ready)))}
             </View>
           )}
           {recent.length > 0 && (
             <View style={styles.homeGroup}>
-              <Text variant="labelLarge" style={muted}>Pick up where you left off</Text>
-              {recent.map((c) => row(c.id, c.pinned ? 'pin-outline' : 'message-text-outline', c.title, when(c.updated), () => { openChat(c.id).catch(() => undefined); }))}
+              <SectionLabel>Pick up where you left off</SectionLabel>
+              {rows(recent.map((c) => row(c.id, c.pinned ? 'pin-outline' : 'message-text-outline', c.title, '', () => { openChat(c.id).catch(() => undefined); }, false, when(c.updated))))}
             </View>
           )}
           <View style={styles.homeGroup}>
-            <Text variant="labelLarge" style={muted}>Ideas</Text>
+            <SectionLabel>Ideas</SectionLabel>
             <View style={styles.chips}>
               {ideas.map((s) => (
                 <Chip key={s.title} icon={s.icon} compact mode="outlined" disabled={!ready} onPress={() => { tap(); send(s.prompt); }}
-                  style={{ backgroundColor: theme.colors.surface }}>
+                  style={[styles.chip, card]}>
                   {s.title}
                 </Chip>
               ))}
@@ -322,6 +341,9 @@ type AssistantProps = {
   onLibraryChoice: (index: number, book: string, choice: 'always' | 'never') => void;
 };
 
+/** A file name that may wrap after its underscores instead of mid-word. The name itself is unchanged: the break marks are invisible. */
+const wrappable = (name: string) => name.replace(/_/g, '_\u200B');
+
 /** What a library found for this question, offered after the reply ("Ask first"): answer again using it, or not. */
 function LibraryOffer({ index, hits, busy, onAnswerFrom, onLibraryChoice }: {
   index: number; hits: LibraryHit[]; busy: boolean;
@@ -332,11 +354,11 @@ function LibraryOffer({ index, hits, busy, onAnswerFrom, onLibraryChoice }: {
   const first = hits[0];
   const others = new Set(hits.map((h) => h.book).filter((b) => b !== first.book)).size;
   return (
-    <View style={[styles.actionCard, { borderColor: theme.colors.outlineVariant }]}>
+    <View style={[styles.actionCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}>
       <View style={styles.actionCardRow}>
         <Icon source="bookshelf" size={18} color={theme.colors.onSurfaceVariant} />
         <Text variant="bodyMedium" style={styles.flex}>
-          Found in <Text style={{ fontFamily: FONT.medium }}>{first.book}</Text>
+          Found in <Text style={{ fontFamily: FONT.medium }}>{wrappable(first.book)}</Text>
           {first.title ? `: ${first.title}` : ''}{others ? ` and ${others} more` : ''}
         </Text>
       </View>
@@ -368,7 +390,7 @@ function RemindOffer({ index, todo, at, onRemind, onUndo, onDismiss }: {
   const theme = useTheme();
   if (at) {
     return (
-      <View style={[styles.keep, { borderColor: theme.colors.outlineVariant }]}>
+      <View style={[styles.keep, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}>
         <Icon source="bell-check-outline" size={16} color={theme.colors.primary} />
         <Text variant="labelMedium" style={[styles.flex, { color: theme.colors.onSurfaceVariant }]} numberOfLines={2}>
           Reminder set for {whenLabel(at)}
@@ -379,7 +401,7 @@ function RemindOffer({ index, todo, at, onRemind, onUndo, onDismiss }: {
   }
   const what = todo.charAt(0).toLowerCase() + todo.slice(1);
   return (
-    <View style={[styles.actionCard, { borderColor: theme.colors.outlineVariant }]}>
+    <View style={[styles.actionCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}>
       <View style={styles.actionCardRow}>
         <Icon source="bell-outline" size={18} color={theme.colors.primary} />
         <Text variant="bodyMedium" style={styles.flex}>Remind you to {what}?</Text>
@@ -414,7 +436,7 @@ const AssistantMessage = React.memo(function AssistantMessage({
       <Image source={require('../../assets/icon.png')} style={styles.avatar} />
       <View style={styles.aiBody}>
         {searched && (
-          <View style={styles.searched}>
+          <View style={[styles.searched, { backgroundColor: theme.colors.surfaceVariant }]}>
             <Icon source={searched.ok || (streaming && !text) ? 'web' : 'web-off'} size={15} color={theme.colors.onSurfaceVariant} />
             <Text variant="labelMedium" style={{ color: theme.colors.onSurfaceVariant, flexShrink: 1 }} numberOfLines={2}>
               {streaming && !text && searched.ok
@@ -463,7 +485,7 @@ const AssistantMessage = React.memo(function AssistantMessage({
           </View>
         )}
         {offerKeep && !saved && !streaming && (
-          <View style={[styles.keep, { borderColor: theme.colors.outlineVariant }]}>
+          <View style={[styles.keep, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}>
             <Icon source="note-plus-outline" size={16} color={theme.colors.primary} />
             <Text variant="labelMedium" style={[styles.flex, { color: theme.colors.onSurfaceVariant }]}>Keep this in Notes?</Text>
             <Button compact mode="contained-tonal" onPress={() => { tap(); onSave(index); }} accessibilityLabel="Keep this in Notes">Save</Button>
@@ -1220,7 +1242,7 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   grow: { flexGrow: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', minHeight: 60, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
+  header: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   headerSide: { width: 56, alignItems: 'flex-start' },
   headerRight: { alignItems: 'flex-end' },
   headerMid: { flex: 1, alignItems: 'center', gap: 2 },
@@ -1236,39 +1258,36 @@ const styles = StyleSheet.create({
   earlier: { alignSelf: 'center' },
   editing: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 6, paddingTop: 8 },
   noted: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', borderRadius: 12, paddingRight: 12, maxWidth: '100%' },
-  actionCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, gap: 6, maxWidth: 520, marginTop: 4 },
+  actionCard: { borderRadius: RADIUS.tile, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, gap: 6, maxWidth: 520, marginTop: 4 },
   actionCardRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   notedIcon: { margin: 0 },
-  keep: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingLeft: 10, marginTop: 2 },
+  keep: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.tile, paddingLeft: 12, marginTop: 2, maxWidth: 520 },
   undo: { marginVertical: 0, marginLeft: 4, minWidth: 0 },
   undoLabel: { marginVertical: 4, marginHorizontal: 8 },
   offerActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4 },
   remindTimes: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 30 },
   dots: { flexDirection: 'row', gap: 5, paddingVertical: 10 },
   thinkDot: { width: 7, height: 7, borderRadius: 4 },
-  searched: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  errorCard: { borderRadius: 14, padding: 14, gap: 8 },
+  searched: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', maxWidth: '100%', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 5 },
+  errorCard: { borderRadius: RADIUS.tile, padding: 14, gap: 8 },
   errorActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
-  welcome: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 32 },
-  home: { width: '100%', maxWidth: 620, alignSelf: 'center', gap: 18, paddingTop: 12, paddingBottom: 16 },
-  homeHead: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  homeLogo: { width: 44, height: 44, borderRadius: 13 },
-  homeGreeting: { fontFamily: FONT.semibold },
+  home: { width: '100%', maxWidth: 620, alignSelf: 'center', gap: 16, paddingTop: 8, paddingBottom: 16 },
+  homeHead: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingBottom: 2 },
+  homeLogo: { width: 48, height: 48, borderRadius: 14 },
+  homeGreeting: { fontFamily: FONT.semibold, letterSpacing: -0.2 },
+  homeTitle: { fontFamily: FONT.medium },
+  homeInset: { marginLeft: 62 },
   attachCard: { position: 'absolute', borderRadius: 12, paddingVertical: 8, minWidth: 220 },
-  homeGroup: { gap: 8 },
-  homeRow: { flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10 },
+  homeGroup: { gap: 6 },
+  homeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 9, minHeight: 56 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { borderRadius: 999 },
   dim: { opacity: 0.5 },
-  logo: { width: 56, height: 56, borderRadius: 16, marginBottom: 8 },
-  greeting: { fontFamily: FONT.semibold, textAlign: 'center' },
-  cards: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10, marginTop: 20, width: '100%', maxWidth: 620 },
-  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 14, paddingTop: 8, gap: 2, minHeight: 112 },
-  cardIcon: { margin: 0, marginLeft: -8, marginBottom: 2 },
-  setup: { width: '100%', maxWidth: 560, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, padding: 18, gap: 12, marginTop: 20 },
+  setup: { width: '100%', borderRadius: RADIUS.card, borderWidth: StyleSheet.hairlineWidth, padding: 16, gap: 12 },
   setupProgress: { gap: 6 },
   notice: {
-    width: '100%', maxWidth: 560, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 10, paddingHorizontal: 14,
-    marginTop: 16, flexDirection: 'row', alignItems: 'center', gap: 10,
+    width: '100%', borderRadius: RADIUS.tile, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 10, paddingHorizontal: 14,
+    flexDirection: 'row', alignItems: 'center', gap: 10,
   },
   bar: { height: 6, borderRadius: 3 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
