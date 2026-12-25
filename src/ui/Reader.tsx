@@ -348,7 +348,9 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
             />
           ))}
           <View style={[styles.column, styles.foot]}>
-            {last + 1 < total ? <ActivityIndicator size={16} /> : (
+            {/* The spinner turns only while more is being fetched: left turning below the screen, it kept the whole
+                page redrawing for as long as a long file was open. */}
+            {last + 1 < total ? (fetching ? <ActivityIndicator size={16} /> : <View style={styles.more} />) : (
               <>
                 <View style={[styles.endRule, { backgroundColor: theme.colors.outlineVariant }]} />
                 <Text variant="labelLarge" style={muted}>The end</Text>
@@ -389,5 +391,6 @@ const styles = StyleSheet.create({
   body: { fontFamily: SERIF, paddingBottom: 14 },
   earlier: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingBottom: 18 },
   foot: { alignItems: 'center', gap: 10, paddingTop: 18 },
+  more: { height: 16 }, // the spinner's own height, so the page doesn't move when it comes and goes
   endRule: { width: 48, height: StyleSheet.hairlineWidth },
 });
