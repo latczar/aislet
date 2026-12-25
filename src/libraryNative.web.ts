@@ -1,11 +1,17 @@
 // PC: your own files in the library folder are read by the hub (pc/library.py), never changed.
-// Kiwix libraries aren't read here: Windows Smart App Control blocks Kiwix's reader (an unsigned DLL).
-// A paired phone still searches its own Kiwix libraries when it uses the laptop's AI.
+// So are Kiwix libraries there, with the hub's own small reader (pc/kiwix.py): Windows Smart App Control blocks
+// Kiwix's (an unsigned DLL). It finds pages by the words in their titles; the phone also searches inside pages.
 import { hubLibrary } from './hub';
-import type { FileLibrary, FileList, FileRead, LibraryPage } from './library';
-import type { NativeLibrary } from './libraryNative';
+import type { FileLibrary, FileList, FileRead, LibraryPage, LibraryTitle } from './library';
+import type { KiwixLibrary, NativeLibrary } from './libraryNative';
 
 export const nativeLibrary: NativeLibrary | null = null;
+
+export const kiwixLibrary: KiwixLibrary = {
+  search: async (paths, query, limit, maxChars) => (await hubLibrary<{ pages: LibraryPage[] }>('kiwix-search', { paths, query, limit, maxChars }, 30000)).pages,
+  titles: async (paths, queries, limit) => (queries.length ? (await hubLibrary<{ titles: LibraryTitle[] }>('kiwix-titles', { paths, queries, limit })).titles : []),
+  read: async (book, path, maxChars) => (await hubLibrary<{ html: string }>('kiwix-read', { book, path, maxChars })).html,
+};
 
 export const fileLibrary: FileLibrary = {
   books: () => hubLibrary<FileList>('books'),

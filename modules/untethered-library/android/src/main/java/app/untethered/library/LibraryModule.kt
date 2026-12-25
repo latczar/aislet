@@ -39,6 +39,11 @@ class LibraryOpenProvider : FileProvider()
 private const val TEMP_START = ".aislet-"
 private const val TEMP_END = ".tmp"
 
+// Some libraries put a long run of map data, scripts and styles ahead of a page's first word (Wikivoyage: 60,000
+// characters and more), so those are dropped before a page is cut to length. At most this much of a page is read.
+private const val PAGE_BYTES = 2_000_000
+private val NOT_TEXT = Regex("<head\\b[\\s\\S]*?</head>|<(script|style)\\b[\\s\\S]*?</\\1>|<!--[\\s\\S]*?-->", RegexOption.IGNORE_CASE)
+
 /**
  * Offline libraries on this phone: Kiwix .zim files, opened with Kiwix's own reader, and the person's own
  * files (PDFs, ebooks, text, web pages; see LibraryFiles). Aislet searches them to help answer questions.
@@ -70,6 +75,10 @@ class LibraryModule : Module() {
     open[path] = stamp to archive
     return archive
   }
+
+  /** A page's HTML without its head, scripts, styles and comments, cut to maxChars. */
+  private fun pageHtml(bytes: ByteArray, maxChars: Int): String =
+    NOT_TEXT.replace(String(bytes, 0, minOf(bytes.size, PAGE_BYTES), Charsets.UTF_8), " ").take(maxChars)
 
   private fun meta(archive: Archive, key: String): String =
     try { archive.getMetadata(key).trim() } catch (e: Exception) { "" }
@@ -276,7 +285,7 @@ class LibraryModule : Module() {
               val item = entry.getItem(true)
               if (!item.mimetype.startsWith("text/html")) continue
               val bytes = item.data.data
-              val html = String(bytes, 0, minOf(bytes.size, maxChars * 2), Charsets.UTF_8).take(maxChars)
+              val html = pageHtml(bytes, maxChars)
               results.add(
                 mapOf("book" to path, "bookTitle" to book, "path" to entry.path, "title" to entry.title, "rank" to rank, "html" to html),
               )
@@ -319,7 +328,7 @@ class LibraryModule : Module() {
     AsyncFunction("read") { book: String, path: String, maxChars: Int ->
       synchronized(lock) {
         val bytes = archive(book).getEntryByPath(path).getItem(true).data.data
-        String(bytes, 0, minOf(bytes.size, maxChars * 2), Charsets.UTF_8).take(maxChars)
+        pageHtml(bytes, maxChars)
       }
     }
 

@@ -67,7 +67,7 @@ To link them, open Settings → Home on both, tap **Scan the laptop's code** on 
 - **Quiz me** asks five quick questions from your own files and notes, offline, and shows which file each answer is from. The ones you miss go in one short note ("Quiz: to revisit") and leave it when you get them right. Nothing else is stored.
 - Add your own PDFs, ebooks (EPUB), text, Markdown or saved web pages: on your phone with Add files on the Library page (a copy goes in `Aislet/Libraries`, and the original stays where it is), or on your computer by putting them in `Documents/Aislet/Libraries`. By default Aislet answers straight away, then offers what your files found ("Found in Car manual · Answer from it"); answering from it names the file and page or chapter. In Settings → Libraries you can have strong matches used straight away instead, or choose per library.
 - Aislet only reads your files. It never changes, moves or deletes them, and it reads each one once, again only when it changes.
-- On Android, it also searches Kiwix libraries (.zim files) such as Wikipedia, and moves the ones you already have in Kiwix into Aislet, without copying them.
+- It also searches Kiwix libraries (.zim files) such as Wikipedia. On Android it searches inside every page, and moves the libraries you already have in Kiwix into Aislet without copying them. On a computer, put them in `Documents/Aislet/Libraries`: it finds pages by the words in their titles, then reads them (this needs Python 3.14 or Node.js 22.15, or newer).
 
 **Phone and computer together**
 - Pair them in a minute: scan the QR code on the computer from inside Aislet on the phone.

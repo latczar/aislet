@@ -29,6 +29,10 @@ export interface NativeLibrary {
 
 export const nativeLibrary = requireOptionalNativeModule<NativeLibrary>('UntetheredLibrary');
 
+/** Kiwix libraries: finding pages and reading them. The phone's own reader here; the hub's on a laptop. */
+export type KiwixLibrary = Pick<NativeLibrary, 'search' | 'titles' | 'read'>;
+export const kiwixLibrary: KiwixLibrary | null = nativeLibrary;
+
 /** Your own files in Aislet's library folder (and the one from before the rename, and the app's own folder). */
 export const fileLibrary: FileLibrary | null = nativeLibrary && (() => {
   const lib = nativeLibrary;

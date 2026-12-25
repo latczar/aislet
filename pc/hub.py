@@ -45,6 +45,7 @@ import urllib.request
 from urllib.parse import unquote, urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kiwix as kiwix_reader  # noqa: E402 (pc/kiwix.py: Kiwix libraries, read without Kiwix's DLL)
 import library  # noqa: E402 (pc/library.py, next to this file)
 import link  # noqa: E402 (pc/link.py: the phone's private link)
 
@@ -360,7 +361,8 @@ def read_pdf_pages(path: Path) -> list[str]:
     return [str(p) for p in pages] if isinstance(pages, list) else []
 
 
-files = library.FileLibrary(DATA_DIR / "library-index.db", [LIBRARY_DIR], read_pdf_pages)
+kiwix_libraries = kiwix_reader.KiwixLibrary(DATA_DIR / "kiwix-index.db")
+files = library.FileLibrary(DATA_DIR / "library-index.db", [LIBRARY_DIR], read_pdf_pages, kiwix=kiwix_libraries)
 
 
 def open_file(path: str) -> None:
@@ -881,10 +883,42 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Bad request.")
             open_file(book)
             return self.send_json({"ok": True})
+        if path in ("/api/library/kiwix-search", "/api/library/kiwix-titles", "/api/library/kiwix-read"):
+            return self.kiwix(path.rsplit("-", 1)[1], parse_json(body))
         if path == "/api/library/open":
             open_folder(LIBRARY_DIR)
             return self.send_json({"ok": True})
         return self.send_json({"error": "Not found."}, 404)
+
+    def kiwix(self, action: str, data: object) -> None:
+        """Kiwix libraries in the laptop's library folder. A library is named by its path, and only the ones in
+        the last list of the folder are read (kiwix_libraries.visible), so no other file can be asked for."""
+        def whole(value: object, low: int, high: int) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+        def strings(value: object, most: int, longest: int) -> bool:
+            return (isinstance(value, list) and len(value) <= most
+                    and all(isinstance(v, str) and 0 < len(v) <= longest for v in value))
+
+        if not isinstance(data, dict):
+            raise ValueError("Bad request.")
+        if action == "read":
+            book, page, chars = data.get("book"), data.get("path"), data.get("maxChars", 60000)
+            if not strings([book, page], 2, 2000) or not whole(chars, 1, 200_000):
+                raise ValueError("Bad request.")
+            return self.send_json({"html": kiwix_libraries.read(book, page, chars)})
+        paths, limit = data.get("paths"), data.get("limit", 5)
+        if not strings(paths, 60, 2000) or not whole(limit, 1, 20):
+            raise ValueError("Bad request.")
+        if action == "titles":
+            queries = data.get("queries")
+            if not strings(queries, 12, 500):
+                raise ValueError("Bad request.")
+            return self.send_json({"titles": kiwix_libraries.titles(paths, queries, limit)})
+        query, chars = data.get("query"), data.get("maxChars", 60000)
+        if not isinstance(query, str) or not 0 < len(query) <= 500 or not whole(chars, 1, 200_000):
+            raise ValueError("Bad request.")
+        return self.send_json({"pages": kiwix_libraries.search(paths, query, limit, chars)})
 
     def search(self, role: str, body: bytes) -> None:
         """One DuckDuckGo search for the PC window. Phones search by themselves."""

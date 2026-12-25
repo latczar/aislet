@@ -21,7 +21,7 @@ import {
   FILE_TYPES, type FileList, KIWIX_FOLDER, LIBRARY_FOLDER, OLD_LIBRARY_FOLDER, type LibraryBook, type LibraryHit, type LibraryPage, OTHER_FOLDERS,
   libraryCandidates, overviewTitles, searchQuery, titleQueries,
 } from './library';
-import { fileLibrary, nativeLibrary } from './libraryNative';
+import { fileLibrary, kiwixLibrary, nativeLibrary } from './libraryNative';
 import { KEYS, load, newId, remove, save, today } from './storage';
 import { exportFile, pickFile } from './transfer';
 import { setHaptics } from './ui/actions';
@@ -643,7 +643,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const query = searchQuery(question);
     if (!query) return [];
     const kiwix = async (): Promise<LibraryPage[]> => {
-      const lib = nativeLibrary;
+      const lib = kiwixLibrary;
       const paths = books.filter((b) => b.format === 'zim').map((b) => b.path);
       if (!lib || !paths.length) return [];
       // Overview articles found by title ("Compost") go first, then what the full-text search found.
@@ -678,7 +678,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const books = librariesRef.current.books.filter((b) => b.searchable && !b.problem && (!book || b.title === book));
     const query = searchQuery(text);
     if (!books.length || !query) return [];
-    const lib = nativeLibrary;
+    const lib = kiwixLibrary;
     const zims = books.filter((b) => b.format === 'zim').map((b) => b.path);
     const kiwix = async (): Promise<LibraryPage[]> => {
       if (!lib || !zims.length) return [];

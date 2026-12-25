@@ -72,7 +72,7 @@ STOPPED = "Aislet stopped while reading this file. It may be damaged, or too big
 # A file being read now. Saved before reading starts, so if the hub stops part-way, the file is shown with STOPPED
 # afterwards instead of being read again (and stopping the hub again) on every refresh. Same as LibraryFiles.kt.
 READING = "<reading>"
-ZIM_ON_PC = "Kiwix libraries can only be searched on a phone for now."
+ZIM_ON_PC = "Kiwix libraries can only be searched on a phone for now."  # where there is no reader for them
 
 
 def too_big(limit: int) -> str:
@@ -389,11 +389,12 @@ def query_terms(query: str) -> list[str]:
 class FileLibrary:
     """Files in `roots`, read into a search index at `db_path`. Only `index()` reads file contents."""
 
-    def __init__(self, db_path: Path, roots: list[Path], read_pdf: Callable[[Path], list[str]], kiwix_here: bool = False):
+    def __init__(self, db_path: Path, roots: list[Path], read_pdf: Callable[[Path], list[str]], kiwix_here: bool = False, kiwix=None):
         self.db_path = db_path
         self.roots = roots
         self.read_pdf = read_pdf
         self.kiwix_here = kiwix_here  # True where .zim files are handled elsewhere (the phone)
+        self.kiwix = kiwix  # the laptop's reader of .zim files (pc/kiwix.py); without one they are only listed
         self.index_lock = threading.Lock()
         self.visible: set[int] = set()  # documents in the last look at the folders: only these are searched
         self.reading_now = ""  # the file being read now, if any
@@ -480,6 +481,7 @@ class FileLibrary:
             known = {r[0]: r for r in db.execute(
                 "SELECT path, size, modified, format, title, parts, problem, same_as, id FROM docs")}
             titles = {r[8]: r[4] for r in known.values()}
+        zims = self.kiwix.books([(p, st) for p, st, ext in found if ext == ".zim"]) if self.kiwix else {}
         books, visible = [], set()
         for path, st, ext in found:
             book = {"path": str(path), "title": path.stem, "description": "", "articles": 0, "size": st.st_size,
@@ -487,6 +489,8 @@ class FileLibrary:
             row = known.get(str(path))
             if ext in NOT_YET:
                 book["problem"] = not_yet(ext)
+            elif ext == ".zim" and self.kiwix:
+                book.update(zims.get(str(path), {"pending": True}))
             elif ext == ".zim":
                 book["problem"] = ZIM_ON_PC
             elif row and row[1] == st.st_size and row[2] == st.st_mtime_ns // 1_000_000:
@@ -527,6 +531,8 @@ class FileLibrary:
                     if path_str not in known:
                         self._read_one(db, Path(path_str), st.st_size, st.st_mtime_ns // 1_000_000, FORMATS[ext])
                         db.commit()
+            if self.kiwix:
+                self.kiwix.index([(p, st) for p, st, ext in found if ext == ".zim"])
         return self.books()
 
     @staticmethod

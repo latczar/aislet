@@ -170,7 +170,8 @@ for outside in ("C:/Windows/System32/calc.exe", "C:\\Windows\\notepad.exe", "/bi
     check(f"a file outside the library is never opened: {outside[-24:]!r}", s == 400, s)
 for bad in (b"{}", b'{"book": 5}', b'{"book": ""}', b"[]", b"not json", json.dumps({"book": "x" * 2001}).encode()):
     s, b = req("POST", "/api/library/open-file", bad, headers={"X-Key": TOKEN}); check(f"bad open request refused: {bad[:24]!r}", s == 400, s)
-readable = [k for k in json.loads(req("POST", "/api/library/index", b"{}", headers={"X-Key": TOKEN})[1]).get("books", []) if k.get("searchable")]
+listed = [k for k in json.loads(req("POST", "/api/library/index", b"{}", headers={"X-Key": TOKEN})[1]).get("books", []) if k.get("searchable")]
+readable = [k for k in listed if k.get("format") != "zim"]
 for page in [k for k in readable if k.get("format") == "html"][:1]:
     s, b = req("POST", "/api/library/open-file", json.dumps({"book": page["path"]}).encode(), headers={"X-Key": TOKEN})
     check("a saved web page is never handed to a browser", s == 400, s)
@@ -178,6 +179,42 @@ if readable:
     s, b = req("POST", "/api/library/read", json.dumps({"book": readable[0]["path"], "start": 0, "limit": 5}).encode(), headers={"X-Key": TOKEN})
     got = json.loads(b) if s == 200 else {}
     check("PC reads one of its own files in order", s == 200 and got.get("total", 0) >= len(got.get("pages", [])) > 0 and [p["rank"] for p in got["pages"]] == list(range(len(got["pages"]))), s)
+# Kiwix libraries: only the laptop's window, only well-formed requests, only libraries in the library folder.
+for action, ask in (("kiwix-search", {"paths": ["x"], "query": "burn"}), ("kiwix-titles", {"paths": ["x"], "queries": ["burn"]}),
+                    ("kiwix-read", {"book": "x", "path": "y"})):
+    s, plain, raw = phone("POST", f"/api/library/{action}", json.dumps(ask).encode()); check(f"phone can't use the laptop's Kiwix libraries: {action}", s == 403, s)
+    s, b = req("POST", f"/api/library/{action}", json.dumps(ask).encode()); check(f"Kiwix libraries need credentials: {action}", s == 401, s)
+    s, b = req("POST", f"/api/library/{action}", json.dumps(ask).encode(), headers={"X-Key": TOKEN})
+    check(f"a library that isn't in the folder gives nothing: {action}", s == 200 and not any(json.loads(b).values()), s)
+for action, bad in (("kiwix-search", b"{}"), ("kiwix-search", b"[]"), ("kiwix-search", b"not json"), ("kiwix-search", b'{"paths": "x", "query": "a"}'),
+                    ("kiwix-search", b'{"paths": [5], "query": "a"}'), ("kiwix-search", b'{"paths": [""], "query": "a"}'),
+                    ("kiwix-search", b'{"paths": ["x"], "query": 5}'), ("kiwix-search", b'{"paths": ["x"], "query": ""}'),
+                    ("kiwix-search", b'{"paths": ["x"], "query": "a", "limit": 500}'), ("kiwix-search", b'{"paths": ["x"], "query": "a", "limit": true}'),
+                    ("kiwix-search", b'{"paths": ["x"], "query": "a", "maxChars": 99999999}'),
+                    ("kiwix-search", json.dumps({"paths": ["x"] * 61, "query": "a"}).encode()),
+                    ("kiwix-search", json.dumps({"paths": ["x"], "query": "a" * 501}).encode()),
+                    ("kiwix-titles", b'{"paths": ["x"]}'), ("kiwix-titles", b'{"paths": ["x"], "queries": "a"}'),
+                    ("kiwix-titles", json.dumps({"paths": ["x"], "queries": ["a"] * 13}).encode()),
+                    ("kiwix-read", b'{"book": "x"}'), ("kiwix-read", b'{"book": 5, "path": "y"}'), ("kiwix-read", b'{"book": "x", "path": ""}'),
+                    ("kiwix-read", b'{"book": "x", "path": "y", "maxChars": 0}'), ("kiwix-read", json.dumps({"book": "x" * 2001, "path": "y"}).encode())):
+    s, b = req("POST", f"/api/library/{action}", bad, headers={"X-Key": TOKEN}); check(f"bad Kiwix request refused: {action} {bad[:30]!r}", s == 400, s)
+for outside in ("C:/Windows/System32/calc.exe", "/etc/passwd", "../../hub.json", sys.argv[1], sys.argv[0]):
+    s, b = req("POST", "/api/library/kiwix-read", json.dumps({"book": outside, "path": "x"}).encode(), headers={"X-Key": TOKEN})
+    s2, b2 = req("POST", "/api/library/kiwix-search", json.dumps({"paths": [outside], "query": "hub key token"}).encode(), headers={"X-Key": TOKEN})
+    check(f"a file outside the library is never read as a Kiwix library: {outside[-24:]!r}",
+          s == 200 and json.loads(b) == {"html": ""} and s2 == 200 and json.loads(b2) == {"pages": []}, (s, s2))
+for zim in [k for k in listed if k.get("format") == "zim"][:1]:  # a made-up library, if the test folder has one
+    word = zim["title"].split()[0]
+    s, b = req("POST", "/api/library/kiwix-search", json.dumps({"paths": [zim["path"]], "query": "lantern " + word, "limit": 3, "maxChars": 2000}).encode(), headers={"X-Key": TOKEN})
+    pages = json.loads(b).get("pages", []) if s == 200 else []
+    check("PC searches a Kiwix library in its folder", s == 200 and all(p["book"] == zim["path"] and len(p["html"]) <= 2000 for p in pages), s)
+    for p in pages[:1]:
+        s, b = req("POST", "/api/library/kiwix-read", json.dumps({"book": zim["path"], "path": p["path"]}).encode(), headers={"X-Key": TOKEN})
+        check("PC reads a page of a Kiwix library in its folder", s == 200 and len(json.loads(b)["html"]) > 0, s)
+    s, b = req("POST", "/api/library/read", json.dumps({"book": zim["path"], "start": 0, "limit": 5}).encode(), headers={"X-Key": TOKEN})
+    check("a Kiwix library isn't read as one of your own files", s == 200 and json.loads(b)["total"] == 0, s)
+    s, b = req("POST", "/api/library/open-file", json.dumps({"book": zim["path"]}).encode(), headers={"X-Key": TOKEN})
+    check("a Kiwix library is never handed to another app", s == 400, s)
 s, b = req("GET", "/api/library/books", headers={"X-Key": TOKEN}); check("library only answers POST", s == 404, s)
 for bad in (b'{"query": 5}', b'{"query": "x", "limit": 500}', b'{"query": "x", "limit": true}', b"[]", b"not json",
             json.dumps({"query": "x" * 600}).encode()):
