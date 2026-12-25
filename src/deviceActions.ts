@@ -31,9 +31,24 @@ const DAY_NAMES: Record<number, string> = { 1: 'Sun', 2: 'Mon', 3: 'Tue', 4: 'We
 
 // The 2B sometimes wraps the line in bold or runs on after it ("[[alarm 07:00 | wake]] with days written as…"): it's
 // still the action, and the whole line goes.
-const LINE = /^[ \t]*(?:[-*_>•]+[ \t]*)?\[\[[ \t]*(alarm|timer|event)\b([^\]\n]*)\]\][^\n]*$/gim;
+const LINE = /^[ \t]*(?:(?:[-*_>•]+|\d{1,2}[.)])[ \t]*)?\[\[[ \t]*(alarm|timer|event)\b([^\]\n]*)\]\][^\n]*$/gim;
 const ANY_LINE = /^[ \t]*\[\[[^\n]*\]\][ \t]*$/gm; // an action line of a kind that doesn't exist
-const PARTIAL = /^[ \t]*\[\[[^\n]*$/gm; // an action line still being written while the reply streams
+const PARTIAL = /^[ \t]*\[\[[^\n]*$|[ \t]*[*_]*\[\[[^\]\n]*\]?(?![^])/gm; // an action still being written while the reply streams
+
+// The phone's 4B sometimes puts it after a few words ("Here is the event: [[event 2030-01-15 10:00 | 30m | Dentist]]").
+const AFTER_WORDS = /[ \t]*([*_]*)(\[\[[ \t]*(alarm|timer|event)\b([^\]\n]*)\]\])/gi;
+
+/**
+ * The reply with each action that follows words on its line moved to a line of its own, where LINE reads it. Only one
+ * that can be read is moved: a note's own link ("see [[event planning]]") or the bare format stays where it is.
+ */
+function onOwnLines(reply: string): string {
+  return reply.replace(AFTER_WORDS, (whole, marks: string, action: string, kind: string, body: string, at: number) => {
+    const before = reply.slice(reply.lastIndexOf('\n', at - 1) + 1, at);
+    if (!/\p{L}/u.test(before) || /^[^\p{L}]*\[\[/u.test(before) || before.endsWith('`')) return whole;
+    return parseOne(kind.toLowerCase(), body) ? `\n${marks}${action}` : whole;
+  });
+}
 
 /** Plain text of at most `max` characters: no control characters, no line breaks, no brackets or bars. */
 function clean(text: string, max: number): string {
@@ -186,7 +201,7 @@ export function parseActions(reply: string, streaming = false, asked?: string): 
   let unreadable = 0;
   if (!reply.includes('[[')) return { text: reply, actions, unreadable };
   const once = asked !== undefined && !ASKS_TO_REPEAT.test(asked);
-  let text = reply.replace(LINE, (_, kind: string, body: string) => {
+  let text = onOwnLines(reply).replace(LINE, (_, kind: string, body: string) => {
     let action = parseOne(kind.toLowerCase(), body);
     if (action?.kind === 'alarm' && asked !== undefined) {
       action = { ...action, ...timeAsked(action.hour, action.minutes, asked), days: once ? [] : daysAsked(asked) ?? action.days };
@@ -348,7 +363,7 @@ function withoutClaims(text: string): string {
 
 /** The reply with the action lines found in `extra` at its end, and without a claim that it's already done. */
 export function withCard(reply: string, extra: string): string {
-  const lines = [...extra.matchAll(LINE)].map((m) => `[[${m[1]}${m[2]}]]`).slice(0, 3);
+  const lines = [...onOwnLines(extra).matchAll(LINE)].map((m) => `[[${m[1]}${m[2]}]]`).slice(0, 3);
   return lines.length ? `${withoutClaims(reply)}\n\n${lines.join('\n')}` : reply;
 }
 
@@ -381,7 +396,7 @@ export function eventsOnDayAsked(reply: string, ask: string, now = new Date()): 
   if (!want) return reply;
   const pad = (n: number) => String(n).padStart(2, '0');
   const date = `${want.date.getFullYear()}-${pad(want.date.getMonth() + 1)}-${pad(want.date.getDate())}`;
-  return reply.replace(LINE, (line, kind: string) => {
+  return onOwnLines(reply).replace(LINE, (line, kind: string) => {
     const m = /(\[\[\s*event\s+)(\d{4})-(\d{2})-(\d{2})/i.exec(line);
     if (kind.toLowerCase() !== 'event' || !m) return line;
     // A weekday they named: any date on that weekday stands ("Monday", said on a Monday evening, may be next week's).

@@ -355,6 +355,14 @@ def go_tab(name: str) -> None:
     item = min(find(screen(), text=name), key=lambda n: n.cy)
     tap(item)
     time.sleep(1)
+    try:
+        wait_gone('the menu', timeout=4, desc='Close menu')
+    except CheckFailed:
+        # This tap can be lost too: a pop-up notification drops down over the menu's top row and takes it (26 Dec 2026).
+        # Without a second try the check waits on the wrong page and fails later for no clear reason.
+        print(f'  note: the menu was still open after tapping {name}; tapping it once more', file=sys.stderr)
+        tap(min(find(screen(), text=name), key=lambda n: n.cy))
+        wait_gone('the menu', timeout=6, desc='Close menu')
     if name == 'Settings':
         open_more_settings()
 

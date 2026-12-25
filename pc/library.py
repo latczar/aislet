@@ -46,6 +46,7 @@ READ_SECONDS = 120
 PASSAGE, MAX_PASSAGE = 700, 1200
 MIN_SAMPLE = 160  # characters: a passage shorter than this has nothing in it to quiz on
 SAMPLE_TRIES = 400  # the most passages `sample` looks at to find enough long ones (as in LibraryFiles.kt)
+CANDIDATES = 400  # the most passages a search reads to pick the best from (as in LibraryFiles.kt)
 SCHEMA = "1"
 
 
@@ -378,10 +379,13 @@ def fold(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
 
 
+def words_in(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", fold(text))
+
+
 def query_terms(query: str) -> list[str]:
     """Plain words only, so nothing in a question can change how the search works."""
-    words = re.findall(r"[^\W_]+", fold(query[:500]))
-    return list(dict.fromkeys(w for w in words if len(w) > 1))[:12]
+    return list(dict.fromkeys(w for w in words_in(query[:500]) if len(w) > 1))[:12]
 
 
 # ---- The library -------------------------------------------------------------------------------
@@ -591,35 +595,55 @@ class FileLibrary:
                 db.execute("INSERT INTO passages(doc, section, text) VALUES (?,?,?)", (doc_id, section, passage))
 
     def search(self, query: str, limit: int, title: str = "") -> list[dict]:
-        """The passages that best match, as library pages (see LibraryPage in src/library.ts)."""
+        """The passages that best match, as library pages (see LibraryPage in src/library.ts): those holding the most of
+        the question's words, and among equals those holding the rarer ones."""
         terms = query_terms(query)
         visible = self.visible
         if not terms or not visible:
             return []
         rows: dict[int, tuple] = {}
         with self.connect() as db:
-            for joiner in (" ", " OR "):
-                match = joiner.join(f'"{t}"' for t in terms)
-                for r in db.execute(
-                    "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path "
-                    "FROM passages JOIN docs ON docs.id = CAST(passages.doc AS INTEGER) WHERE passages MATCH ?"
-                    # One file's own search looks in that file only: picked afterwards from every file's best, its
-                    # passages could all be crowded out by files read before it.
-                    + (" AND docs.title = ?" if title else "") + " LIMIT 400",
-                    (match, title) if title else (match,),
-                ):
+            rare = {}  # each word that's in the library: 1 when one passage holds it, near 0 when most do
+            for t in terms:
+                held = db.execute("SELECT count(*) FROM passages WHERE passages MATCH ?", (f'"{t}"',)).fetchone()[0]
+                if held:
+                    rare[t] = 1 / held
+            names = [(doc, name) for doc, name in db.execute("SELECT id, title FROM docs") if doc in visible]
+            if title:
+                # One file's own search looks in that file only: picked afterwards from every file's best, its
+                # passages could all be crowded out by other files'.
+                looks = [[doc for doc, name in names if name == title]]
+            else:
+                # The index doesn't hold file names, so files with one of the words in their name get a look of their own.
+                looks = [None, [doc for doc, name in names if not set(terms).isdisjoint(words_in(name))]]
+            for docs in looks:
+                for r in self._holding(db, rare, docs):
                     if r[1] in visible:
-                        rows.setdefault(r[0], r)
-                if len(rows) >= limit * 2 or len(terms) == 1:
-                    break
+                        rows[r[0]] = r
 
-        def score(r: tuple) -> float:
-            words = set(re.findall(r"[^\W_]+", fold(f"{r[4]} {r[2]} {r[3]}")))
-            return sum(t in words for t in terms) / len(terms)
+        def order(r: tuple) -> tuple:
+            words = set(words_in(f"{r[4]} {r[2]} {r[3]}"))
+            held = [t for t in terms if t in words]
+            return -len(held), -sum(rare.get(t, 1) for t in held), r[0]
 
-        best = sorted(rows.values(), key=lambda r: (-score(r), r[0]))[:limit]
         return [{"book": r[5], "bookTitle": r[4], "path": f"#{r[0]}", "title": r[2], "rank": i, "text": r[3]}
-                for i, r in enumerate(best)]
+                for i, r in enumerate(sorted(rows.values(), key=order)[:limit])]
+
+    @staticmethod
+    def _holding(db: sqlite3.Connection, rare: dict[str, float], docs: list[int] | None) -> list[tuple]:
+        """The passages holding the most of these words, rarer words first among equals, from every file or only `docs`.
+        Counted from the index alone, so a big library costs little and the order files were read in doesn't matter:
+        taking the first few hundred matches instead left out every file read later."""
+        if not rare or docs == []:
+            return []
+        within = "" if docs is None else f" AND CAST(doc AS INTEGER) IN ({','.join(map(str, docs))})"
+        each = " UNION ALL ".join(f"SELECT rowid AS id, {r!r} AS rare FROM passages WHERE passages MATCH ?{within}" for r in rare.values())
+        return db.execute(
+            "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path "
+            f"FROM (SELECT id FROM ({each}) GROUP BY id ORDER BY count(*) DESC, sum(rare) DESC, id LIMIT {CANDIDATES}) AS best "
+            "CROSS JOIN passages ON passages.rowid = best.id JOIN docs ON docs.id = CAST(passages.doc AS INTEGER)",
+            [f'"{t}"' for t in rare],
+        ).fetchall()
 
     def sample(self, limit: int, title: str = "") -> list[dict]:
         """A few passages picked at random, as library pages: what "Quiz me" asks about. From one file when its

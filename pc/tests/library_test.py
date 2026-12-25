@@ -198,6 +198,37 @@ check(len(found) == 1 and found[0]["bookTitle"] == "Zed notes" and "zedbarn" in 
 check(len(odd.search("wumble", 5)) == 5, "a search of every file still gives as many as asked for")
 check(odd.search("wumble", 5, "No such file") == [], "a search inside a file that isn't there finds nothing")
 check(odd.search("wumble", 5, '" OR 1=1 --') == [], "a file name is never read as search syntax")
+# A big library doesn't crowd out a file read later. The first file has hundreds of passages holding the question's
+# ordinary words; the small ones are read after it. Made-up files again.
+BIG = TMP / "Big"
+BIG.mkdir()
+FILLER = " ".join(["The made-up walker went over the hill and down the lane."] * 16)
+crowd = [f"Entry {i}. {FILLER} {'Check the run.' if i % 2 else 'The cold and the pressure.'}" for i in range(1, 1201)]
+crowd.append(f"Last entry. {FILLER} A cold night by the fictional Tarnwick lamp.")
+(BIG / "A long book.txt").write_text("\n\n".join(crowd), encoding="utf-8")
+(BIG / "Boiler notes.md").write_text("# Boiler notes\n\n## Pressure\n\nThe made-up boiler, a Zephyrion 9, runs at 1.4 bar when cold.\n", encoding="utf-8")
+(BIG / "Lamp notes.txt").write_text("Check the made-up lamp before a cold run.", encoding="utf-8")
+(BIG / "Quibblestove.txt").write_text("Its pressure is 3 bar when cold.", encoding="utf-8")
+big = library.FileLibrary(TMP / "appdata" / "big.db", [BIG], hub.read_pdf_pages)
+big.index()
+def from_files(query: str, title: str = "") -> list[str]:
+    return [p["bookTitle"] for p in big.search(query, 6, title)]
+got = from_files("e2e check pressure zephyrion boiler run cold")
+check(got[:1] == ["Boiler notes"], "a big file read first doesn't hide a later one that holds more of the question", str(got))
+got = from_files("zephyrion pressure walker cold hill lane")
+check("Boiler notes" not in got, "a passage with fewer of the question's words still comes after those with more", str(got))
+got = from_files("zephyrion check run")
+check(got[:1] != ["Boiler notes"] and len(got) == 6, "a rare word alone doesn't beat more of the question's words", str(got))
+got = from_files("zephyrion tarn")
+check(got == ["Boiler notes"], "a rare word is found by itself", str(got))
+got = from_files("zephyrion cold pressure lamp walker")
+check("Boiler notes" in got, "between passages with as many of the words, the ones with a rare word come first", str(got))
+got = from_files("check cold run pressure")
+check(got[:1] == ["Lamp notes"], "a later file is found when every word is an ordinary one", str(got))
+got = from_files("quibblestove cold pressure")
+check(got[:1] == ["Quibblestove"], "a word in a file's name counts, however many other files match", str(got))
+got = big.search("cold tarnwick zephyrion", 3, "A long book")
+check(got and "Tarnwick" in got[0]["text"], "a search inside one big file reaches its last pages", str([p["text"][:12] for p in got]))
 for bad in ['"', '" OR 1=1 --', "NEAR(a b)", "*", "-x", "a" * 600, "", "boiler) OR (", "\u0000"]:
     try:
         r = search(bad)

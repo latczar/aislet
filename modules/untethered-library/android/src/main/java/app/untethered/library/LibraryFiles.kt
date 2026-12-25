@@ -62,6 +62,7 @@ class LibraryFiles(private val context: Context) {
     const val MAX_PASSAGE = 1200
     const val MIN_SAMPLE = 160 // characters: a passage shorter than this has nothing in it to quiz on
     const val SAMPLE_TRIES = 400 // the most passages `sample` looks at to find enough long ones (as in pc/library.py)
+    const val CANDIDATES = 400 // the most passages a search reads to pick the best from (as in pc/library.py)
     const val SCHEMA = "1"
 
     const val EMPTY = "This file is empty."
@@ -682,44 +683,73 @@ class LibraryFiles(private val context: Context) {
   /** Lower case without accents, so "cafe" finds "Café". */
   private fun fold(text: String): String = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFKD).replace(Regex("\\p{M}+"), "")
 
+  private fun wordsIn(text: String): Sequence<String> = WORD.findAll(fold(text)).map { it.value }
+
   /** Plain words only, so nothing in a question can change how the search works. */
   private fun queryTerms(query: String): List<String> =
-    WORD.findAll(fold(query.take(500))).map { it.value }.filter { it.length > 1 }.distinct().take(12).toList()
+    wordsIn(query.take(500)).filter { it.length > 1 }.distinct().take(12).toList()
 
   private class Hit(val rowid: Long, val doc: Long, val section: String, val text: String, val title: String, val path: String)
 
-  /** The passages that best match, as library pages (see LibraryPage in src/library.ts). */
+  /**
+   * The passages that best match, as library pages (see LibraryPage in src/library.ts): those holding the most of the
+   * question's words, and among equals those holding the rarer ones. As in pc/library.py.
+   */
   fun search(query: String, limit: Int, title: String = ""): List<Map<String, Any>> {
     val terms = queryTerms(query)
     val shown = visible
     if (terms.isEmpty() || shown.isEmpty()) return emptyList()
     val d = database()
+    val rare = LinkedHashMap<String, Double>() // each word that's in the library: 1 when one passage holds it, near 0 when most do
+    for (t in terms) {
+      val held = d.rawQuery("SELECT count(*) FROM passages WHERE passages MATCH ?", arrayOf("\"$t\"")).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+      if (held > 0) rare[t] = 1.0 / held
+    }
+    val names = ArrayList<Pair<Long, String>>()
+    d.rawQuery("SELECT id, title FROM docs", null).use { c ->
+      while (c.moveToNext()) if (c.getLong(0) in shown) names.add(c.getLong(0) to (c.getString(1) ?: ""))
+    }
+    val looks: List<List<Long>?> =
+      // One file's own search looks in that file only: picked afterwards from every file's best, its passages could all
+      // be crowded out by other files'.
+      if (title.isNotEmpty()) listOf(names.filter { it.second == title }.map { it.first })
+      // The index doesn't hold file names, so files with one of the words in their name get a look of their own.
+      else listOf(null, names.filter { (_, name) -> wordsIn(name).any { it in terms } }.map { it.first })
     val rows = LinkedHashMap<Long, Hit>()
-    for (joiner in listOf(" ", " OR ")) {
-      val match = terms.joinToString(joiner) { "\"$it\"" }
-      d.rawQuery(
-        "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path " +
-          "FROM passages JOIN docs ON docs.id = CAST(passages.doc AS INTEGER) WHERE passages MATCH ?" +
-          // One file's own search looks in that file only: picked afterwards from every file's best, its passages
-          // could all be crowded out by files read before it.
-          (if (title.isEmpty()) "" else " AND docs.title = ?") + " LIMIT 400",
-        if (title.isEmpty()) arrayOf(match) else arrayOf(match, title),
-      ).use { c ->
-        while (c.moveToNext()) {
-          val hit = Hit(c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "")
-          if (hit.doc in shown && hit.rowid !in rows) rows[hit.rowid] = hit
-        }
-      }
-      if (rows.size >= limit * 2 || terms.size == 1) break
+    for (docs in looks) for (hit in holding(d, rare, docs)) if (hit.doc in shown) rows[hit.rowid] = hit
+
+    class Scored(val hit: Hit, val held: Int, val rarity: Double)
+    val scored = rows.values.map { h ->
+      val words = wordsIn("${h.title} ${h.section} ${h.text}").toSet()
+      val held = terms.filter { it in words }
+      Scored(h, held.size, held.sumOf { rare[it] ?: 1.0 })
     }
-    fun score(h: Hit): Double {
-      val words = WORD.findAll(fold("${h.title} ${h.section} ${h.text}")).map { it.value }.toSet()
-      return terms.count { it in words }.toDouble() / terms.size
-    }
-    val scored = rows.values.map { it to score(it) }
-    return scored.sortedWith(compareBy<Pair<Hit, Double>>({ -it.second }, { it.first.rowid })).take(limit).map { it.first }.mapIndexed { i, h ->
+    return scored.sortedWith(compareBy<Scored>({ -it.held }, { -it.rarity }, { it.hit.rowid })).take(limit).map { it.hit }.mapIndexed { i, h ->
       mapOf("book" to h.path, "bookTitle" to h.title, "path" to "#${h.rowid}", "title" to h.section, "rank" to i, "text" to h.text)
     }
+  }
+
+  /**
+   * The passages holding the most of these words, rarer words first among equals, from every file or only `docs`.
+   * Counted from the index alone, so a big library costs little and the order files were read in doesn't matter:
+   * taking the first few hundred matches instead left out every file read later.
+   */
+  private fun holding(d: SQLiteDatabase, rare: Map<String, Double>, docs: List<Long>?): List<Hit> {
+    if (rare.isEmpty() || docs?.isEmpty() == true) return emptyList()
+    val within = if (docs == null) "" else " AND CAST(doc AS INTEGER) IN (${docs.joinToString(",")})"
+    val each = rare.values.joinToString(" UNION ALL ") { "SELECT rowid AS id, $it AS rare FROM passages WHERE passages MATCH ?$within" }
+    val out = ArrayList<Hit>()
+    d.rawQuery(
+      "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path " +
+        "FROM (SELECT id FROM ($each) GROUP BY id ORDER BY count(*) DESC, sum(rare) DESC, id LIMIT $CANDIDATES) AS best " +
+        "CROSS JOIN passages ON passages.rowid = best.id JOIN docs ON docs.id = CAST(passages.doc AS INTEGER)",
+      rare.keys.map { "\"$it\"" }.toTypedArray(),
+    ).use { c ->
+      while (c.moveToNext()) {
+        out.add(Hit(c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: ""))
+      }
+    }
+    return out
   }
 
   /**
