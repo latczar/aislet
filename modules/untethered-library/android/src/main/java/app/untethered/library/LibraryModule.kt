@@ -188,6 +188,11 @@ class LibraryModule : Module() {
       withContext(Dispatchers.IO) { files.search(query, limit.coerceIn(1, 20), title) }
     }
 
+    /** For words no file holds, the nearest word that some file does: a slip in typing. Missing before 1.3.0. */
+    AsyncFunction("filesNear") Coroutine { words: List<String> ->
+      withContext(Dispatchers.IO) { files.near(words) }
+    }
+
     /** A few passages picked at random, for "Quiz me"; from one file when its title is given. */
     AsyncFunction("filesSample") Coroutine { limit: Int, title: String ->
       withContext(Dispatchers.IO) { files.sample(limit.coerceIn(1, 20), title) }

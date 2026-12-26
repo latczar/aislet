@@ -229,7 +229,32 @@ got = from_files("quibblestove cold pressure")
 check(got[:1] == ["Quibblestove"], "a word in a file's name counts, however many other files match", str(got))
 got = big.search("cold tarnwick zephyrion", 3, "A long book")
 check(got and "Tarnwick" in got[0]["text"], "a search inside one big file reaches its last pages", str([p["text"][:12] for p in got]))
-for bad in ['"', '" OR 1=1 --', "NEAR(a b)", "*", "-x", "a" * 600, "", "boiler) OR (", "\u0000"]:
+# Words in their other forms, and slips in typing. The app sends each word with its forms ("egg|eggs": fileQuery in
+# src/library.ts), so the reader only has to look for any of them. Made-up files again.
+FORMS = TMP / "Forms"
+FORMS.mkdir()
+(FORMS / "Breakfast.md").write_text("# Breakfast\n\n## Boiled eggs\n\nSix minutes gives a soft yolk on the made-up Quillhob.\n\n"
+                                    "## Crème brûlée\n\nMelt the sugar with a blowtorch.\n", encoding="utf-8")
+(FORMS / "Router.txt").write_text("The Wi-Fi password is on the sticker under the made-up Quillbox.", encoding="utf-8")
+(FORMS / "Other.txt").write_text("\n\n".join(f"Note {i}. The egg timer and the boil notice were left on the shelf." for i in range(40)), encoding="utf-8")
+forms = library.FileLibrary(TMP / "appdata" / "forms.db", [FORMS], hub.read_pdf_pages)
+forms.index()
+def in_forms(query: str) -> list[str]:
+    return [p["text"] for p in forms.search(query, 5)]
+check("soft yolk" in "".join(in_forms("boil|boils|boiled|boiling egg|eggs")[:1]), "a word is found in any of the forms sent with it", str(in_forms("boil|boiled egg|eggs")[:1]))
+check(not any("soft yolk" in t for t in in_forms("boil egg")[:1]), "and only as itself when none are sent")
+check("sticker" in "".join(in_forms("wifi|wi+fi")), "a form of two words is found where they stand together")
+check(in_forms("wifi|fi+wi") == [], "and not where they don't")
+check("blowtorch" in "".join(in_forms("creme brulee")), "accents don't matter")
+check(in_forms("quillhob|" + "|".join(f"x{i}" for i in range(200))), "a word with far too many forms is still safe to look for")
+check(isinstance(forms.search(" ".join("|".join(f"w{i}x{k}" for k in range(30)) for i in range(40)), 5), list), "so is a very long question")
+check(forms.near(["blowtroch", "stiker", "yolk", "zzzzzz", "eg", "notce"]) == {"blowtroch": "blowtorch", "stiker": "sticker", "notce": "notice"},
+      "a word no file has is read as the nearest one that some file does", str(forms.near(["blowtroch", "stiker", "yolk", "zzzzzz", "eg", "notce"])))
+check(forms.near(["yolks", "passwrod", "pasword"]) == {"yolks": "yolk", "passwrod": "password", "pasword": "password"}, "one letter added, swapped or missed",
+      str(forms.near(["yolks", "passwrod", "pasword"])))
+check(forms.near(['" OR 1=1 --', "a" * 300, "", "wi-fi", "é"]) == {}, "strange words are handled safely")
+check(library.one_slip("abcd", "abcd") is False and not library.one_slip("abcd", "abdcx") and not library.one_slip("abcd", "xbcz"), "two slips are too many")
+for bad in ['"', '" OR 1=1 --', "NEAR(a b)", "*", "-x", "a" * 600, "", "boiler) OR (", "\u0000", "a|b|", "|", "+", '"|"', "a+|+b OR c"]:
     try:
         r = search(bad)
         ok = isinstance(r, list)

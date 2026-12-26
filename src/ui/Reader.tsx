@@ -1,14 +1,17 @@
 // Reading one of your own files from start to finish, from the text Aislet already keeps to search it: the words in
-// order, a page of passages at a time, with your place in each file remembered on this device. For a book's own
-// layout and pictures there is "Open in another app". The file itself is only ever read.
+// order, a page of passages at a time, with your place in each file and any bookmarks remembered on this device. For a
+// book's own layout and pictures there is "Open in another app". The file itself is only ever read.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { type NativeScrollEvent, type NativeSyntheticEvent, Platform, ScrollView, type ScrollViewInstance, StyleSheet, type TextStyle, View } from 'react-native';
-import { ActivityIndicator, Button, IconButton, Text, useTheme } from 'react-native-paper';
-import type { LibraryBook, LibraryPage } from '../library';
+import { type NativeScrollEvent, type NativeSyntheticEvent, Platform, ScrollView, type ScrollViewInstance, StyleSheet, TextInput, type TextStyle, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Button, Chip, IconButton, Text, useTheme } from 'react-native-paper';
+import { type Places, bookmarkOnScreen, carryOn, percentAt, percentRead, wordsFrom } from '../bookmarks';
+import { type LibraryBook, type LibraryHit, type LibraryPage, pageHits } from '../library';
 import { fileLibrary } from '../libraryNative';
 import { KEYS, load, save } from '../storage';
 import { tap } from './actions';
-import { FileBadge, kindColour, readingText } from './libraryBits';
+import { useBackCloses } from './back';
+import { useBookmarks } from './books';
+import { FileBadge, excerpt, kindColour, readingText } from './libraryBits';
 import { FONT } from './theme';
 
 /** Passages fetched at a time: a few screens of text. */
@@ -20,17 +23,18 @@ const SIZES = [15, 17, 20];
 const SIZE_NAMES = ['small', 'medium', 'large'];
 /** How many files' places are remembered; the ones read longest ago are dropped first. */
 const KEPT = 200;
+/** Narrower than this, the bar leaves out the file's badge, so its name has room beside the buttons. */
+const ROOMY = 480;
+/** Asked about the page with one tap. */
+const QUICK = [
+  { icon: 'text-short', label: 'Summarise', ask: 'Summarise this page' },
+  { icon: 'lightbulb-on-outline', label: 'Explain simply', ask: 'Explain this page in simple words' },
+];
 /** A book reads best in a serif face. Both are on every phone and laptop, so nothing is added to the app. */
 const SERIF = Platform.select({ web: "Georgia, 'Times New Roman', serif", default: 'serif' });
 
 /** What the reader keeps: the text size, and for each file the passage you were at, out of how many, and how far that is. */
-interface Kept { size: number; places: Record<string, [at: number, of: number, percent?: number]> }
-
-/** How far through a file you are, 0 to 100: all of it once its last passage has been on screen. */
-function percentRead(top: number, bottom: number, total: number): number {
-  if (total < 1) return 0;
-  return bottom >= total - 1 ? 100 : Math.min(99, Math.round((top / (total - 1)) * 100));
-}
+interface Kept { size: number; places: Places }
 
 /** Told whenever a place is written, so a file's page shows it without being opened again. */
 const watching = new Set<() => void>();
@@ -41,28 +45,29 @@ async function kept(): Promise<Kept> {
   return { size, places: k.places && typeof k.places === 'object' ? k.places : {} };
 }
 
-/** How far through a file you are, 1 to 100, or null if you haven't started it. */
-export function useReadingPlace(path: string | undefined): number | null {
-  const [percent, setPercent] = useState<number | null>(null);
-  const [written, setWritten] = useState(0);
-  useEffect(() => {
-    const told = () => setWritten((n) => n + 1);
-    watching.add(told);
-    return () => { watching.delete(told); };
-  }, []);
+/** Where you are in every file, kept up to date as you read. */
+function usePlaces(): Places {
+  const [places, setPlaces] = useState<Places>({});
   useEffect(() => {
     let live = true;
-    setPercent(null);
-    if (path) {
-      kept().then((k) => {
-        const [at, of, percent] = k.places[path] ?? [0, 0];
-        const far = percent ?? percentRead(at, at, of);
-        if (live && of > 0 && far > 0) setPercent(far);
-      }).catch(() => undefined);
-    }
-    return () => { live = false; };
-  }, [path, written]);
-  return percent;
+    const read = () => { kept().then((k) => { if (live) setPlaces(k.places); }).catch(() => undefined); };
+    read();
+    watching.add(read);
+    return () => {
+      live = false;
+      watching.delete(read);
+    };
+  }, []);
+  return places;
+}
+
+/** How far through one file you are (1 to 100, null if you haven't started it), and the file to carry on with. */
+export function useReading(path: string | undefined, books: LibraryBook[]) {
+  const places = usePlaces();
+  return {
+    place: useMemo(() => (path ? percentAt(places, path) : null), [places, path]),
+    last: useMemo(() => carryOn(places, books), [places, books]),
+  };
 }
 
 /** One passage on the page, under its part's name when that changes. Says how tall it is, to tell what's on screen. */
@@ -86,10 +91,16 @@ const Passage = React.memo(function Passage({ page, heading, later, markdown, co
 
 /**
  * One file, to read. It opens where you left off, unless `at` gives a passage's number (from a search) to open at,
- * or `again` says to start from the beginning.
+ * `mark` gives a bookmark, or `again` says to start from the beginning. `onAsk` starts a chat about what's on screen
+ * ("Ask about this page") and says whether it could.
  */
-export function Reader({ book, at, again, onClose, onOpenFile }: { book: LibraryBook; at?: number; again?: boolean; onClose: () => void; onOpenFile?: () => void }) {
+export function Reader({ book, at, mark, again, onClose, onOpenFile, onSay, onAsk }: {
+  book: LibraryBook; at?: number; mark?: { rank: number; into: number }; again?: boolean; onClose: () => void; onOpenFile?: () => void; onSay: (text: string) => void;
+  onAsk?: (question: string, page: LibraryHit[]) => boolean;
+}) {
   const theme = useTheme();
+  const roomy = useWindowDimensions().width >= ROOMY;
+  const { marks, add, drop } = useBookmarks(book.path);
   const [pages, setPages] = useState<LibraryPage[]>([]);
   const [total, setTotal] = useState(0);
   const [size, setSize] = useState(1);
@@ -98,17 +109,20 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
   const [top, setTop] = useState(0); // the first passage on screen: how many passages into the file
   const [bottom, setBottom] = useState(0); // the last passage on screen
   const [round, setRound] = useState(0); // "Back to the start" opens the file again from there
+  const [asking, setAsking] = useState(false); // the box for a question about this page is open
+  const [question, setQuestion] = useState('');
   const fromStart = useRef(!!again);
   const live = useRef(0);
   const busy = useRef(false);
-  const now = useRef({ top: 0, bottom: 0, total: 0, size: 1 });
+  const now = useRef({ top: 0, into: 0, bottom: 0, total: 0, size: 1 }); // `into`: how far down the first passage the screen starts, 0 to 1
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scroll = useRef<ScrollViewInstance>(null);
   const shown = useRef<LibraryPage[]>([]); // the passages on the page
   const heights = useRef(new Map<number, number>()); // how tall each one is, by how far into the file it is
   const head = useRef(0); // how tall "Show earlier" above them is
   const view = useRef({ y: 0, h: 0 }); // how far the text is scrolled, and how much of it shows
-  const hold = useRef<number | null>(null); // while the text changes size: the passage to stay at
+  const hold = useRef<number | null>(null); // while the text changes size, or a bookmark opens: the passage to stay at
+  const holdInto = useRef(0); // and how far down it, for a bookmark
   const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const was = useRef<{ top: number; height: number } | null>(null); // the laptop: where the text stood before earlier passages were added
   const path = book.path;
@@ -139,6 +153,7 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
     heights.current.clear();
     view.current.y = 0;
     hold.current = null;
+    holdInto.current = 0;
     if (settle.current) clearTimeout(settle.current);
     settle.current = null;
     (async () => {
@@ -146,11 +161,16 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
       if (live.current !== mine) return;
       setSize(k.size);
       now.current.size = k.size;
-      const start = fromStart.current || at ? 0 : k.places[path]?.[0] ?? 0;
+      const marked = fromStart.current ? undefined : mark;
+      const start = fromStart.current || at ? 0 : marked?.rank ?? k.places[path]?.[0] ?? 0;
       const got = await fileLibrary!.read!(path, start, PAGE, fromStart.current ? 0 : at ?? 0);
       if (live.current !== mine) return;
       fromStart.current = false;
-      now.current = { ...now.current, top: got.start, bottom: got.start, total: got.total };
+      now.current = { ...now.current, top: got.start, into: 0, bottom: got.start, total: got.total };
+      if (marked && marked.into > 0 && got.start === marked.rank) {
+        hold.current = got.start; // the text is brought to the exact place once its passages say how tall they are
+        holdInto.current = marked.into;
+      }
       setPages(got.pages);
       setTotal(got.total);
       setTop(got.start);
@@ -161,7 +181,7 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
       live.current++;
       keep().catch(() => undefined);
     };
-  }, [path, at, round, keep]);
+  }, [path, at, mark, round, keep]);
 
   const first = pages.length ? pages[0].rank : 0;
   const last = pages.length ? pages[pages.length - 1].rank : -1;
@@ -216,7 +236,10 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
       const tall = heights.current.get(p.rank);
       if (tall === undefined) break; // not measured yet: this runs again when it is
       if (from + tall > y + 1 && from < y + h) {
-        if (firstOn < 0) firstOn = p.rank;
+        if (firstOn < 0) {
+          firstOn = p.rank;
+          now.current.into = Math.max(0, (y - from) / tall);
+        }
         lastOn = p.rank;
       } else if (firstOn >= 0) break;
       from += tall;
@@ -234,13 +257,16 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
   const anchor = useCallback(() => {
     settle.current = null;
     const rank = hold.current;
+    const into = holdInto.current;
     hold.current = null;
+    holdInto.current = 0;
     if (rank === null || !scroll.current || !shown.current.some((p) => p.rank === rank)) return;
-    let y = rank === shown.current[0]?.rank ? 0 : ABOVE + head.current;
+    let y = rank === shown.current[0]?.rank && !into ? 0 : ABOVE + head.current;
     for (const p of shown.current) {
       if (p.rank === rank) break;
       y += heights.current.get(p.rank) ?? 0;
     }
+    y += into * (heights.current.get(rank) ?? 0);
     scroll.current.scrollTo({ y, animated: false });
     view.current.y = y;
     look();
@@ -289,23 +315,86 @@ export function Reader({ book, at, again, onClose, onOpenFile }: { book: Library
   const named = (title: string) => (title.trim().toLowerCase() === book.title.trim().toLowerCase() ? '' : title); // not the file's name again
   const part = named(pages[top - first]?.title ?? '');
 
+  // A bookmark marks the line at the top of the screen; the button is filled while one is on screen, and takes it out.
+  const marked = state === 'ready' ? bookmarkOnScreen(marks, top, bottom) : undefined;
+  const bookmark = () => {
+    const page = pages[top - first];
+    if (!page) return;
+    tap();
+    const into = Math.round(now.current.into * 1000) / 1000;
+    const text = excerpt(wordsFrom(readingText(page.text ?? '', part, book.format === 'markdown'), into), [], 160);
+    (marked ? drop(marked.rank) : add({ rank: top, into, of: total, title: part, text }))
+      .then(() => { if (!marked && !marks.length) onSay("Bookmarked. You'll find it on this file's page."); })
+      .catch(() => onSay("Couldn't save that. Check there's space left on this device."));
+  };
+
+  // A question about this page goes to a new chat with what's on screen now. The box stays, with what was typed, if
+  // the chat couldn't start (a reply is still being written, say).
+  useBackCloses(asking, useCallback(() => setAsking(false), []));
+  const ask = (text: string) => {
+    const t = text.trim();
+    const page = pageHits(book, pages.filter((p) => p.rank >= now.current.top && p.rank <= now.current.bottom));
+    if (!t || !page.length || !onAsk?.(t, page)) return;
+    setAsking(false);
+    setQuestion('');
+  };
+
   return (
     <View style={styles.flex}>
       <View style={styles.bar}>
         <IconButton icon="arrow-left" style={styles.back} accessibilityLabel="Close the book" onPress={onClose} />
-        <FileBadge book={book} size={36} />
+        {roomy && <FileBadge book={book} size={36} />}
         <View style={styles.flex}>
           <Text variant="titleSmall" numberOfLines={1} style={styles.title}>{book.title}</Text>
           <Text variant="bodySmall" numberOfLines={1} style={muted}>
             {state === 'ready' ? `${part ? `${part} · ` : ''}${percent}% read` : state === 'loading' ? 'Opening…' : ''}
           </Text>
         </View>
+        <IconButton
+          icon={marked ? 'bookmark' : 'bookmark-outline'} iconColor={marked ? colour : undefined} style={styles.action} disabled={state !== 'ready'}
+          accessibilityLabel={marked ? 'Remove this bookmark' : 'Bookmark this place'} onPress={bookmark}
+        />
+        {onAsk && (
+          <IconButton
+            icon={asking ? 'comment-question' : 'comment-question-outline'} iconColor={asking ? colour : undefined} style={styles.action} disabled={state !== 'ready'}
+            accessibilityLabel={asking ? 'Close the question box' : 'Ask about this page'} onPress={() => { tap(); setAsking((on) => !on); }}
+          />
+        )}
         <IconButton icon="format-size" style={styles.action} accessibilityLabel={`Text size: ${SIZE_NAMES[size]}. Change it`} onPress={resize} />
         {onOpenFile && <IconButton icon="open-in-new" style={styles.action} accessibilityLabel="Open in another app" onPress={onOpenFile} />}
       </View>
       <View style={[styles.track, { backgroundColor: theme.colors.surfaceVariant }]}>
         <View style={[styles.done, { backgroundColor: colour, width: `${state === 'ready' ? percent : 0}%` }]} />
       </View>
+
+      {asking && state === 'ready' && (
+        <View style={[styles.ask, { borderBottomColor: theme.colors.outlineVariant }]}>
+          <View style={[styles.column, styles.askColumn]}>
+            <View style={[styles.askBox, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}>
+              <TextInput
+                value={question} onChangeText={setQuestion} autoFocus maxLength={300} returnKeyType="send" onSubmitEditing={() => ask(question)}
+                placeholder="Ask about this page" placeholderTextColor={theme.colors.onSurfaceVariant} accessibilityLabel="Your question about this page"
+                style={[styles.askInput, { color: ink }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as object)]}
+              />
+              <IconButton
+                icon="arrow-up" size={18} mode="contained" containerColor={theme.colors.primary} iconColor={theme.colors.onPrimary} style={styles.send}
+                disabled={!question.trim()} accessibilityLabel="Ask" onPress={() => ask(question)}
+              />
+            </View>
+            <View style={styles.quick}>
+              {QUICK.map((quick) => (
+                <Chip
+                  key={quick.label} icon={quick.icon} compact mode="outlined" onPress={() => ask(quick.ask)}
+                  style={[styles.chip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]}
+                >
+                  {quick.label}
+                </Chip>
+              ))}
+              {roomy && <Text variant="bodySmall" numberOfLines={1} style={[styles.flex, styles.askNote, muted]}>Answered from what's on screen</Text>}
+            </View>
+          </View>
+        </View>
+      )}
 
       {state === 'loading' && <View style={styles.middle}><ActivityIndicator /></View>}
       {state === 'failed' && (
@@ -380,6 +469,15 @@ const styles = StyleSheet.create({
   // How far through the file you are, in the colour of its kind
   track: { height: 2 },
   done: { height: 2 },
+  // The question box, under the bar: it lines up with the text below
+  ask: { paddingHorizontal: 22, paddingTop: 12, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  askColumn: { gap: 8 },
+  askBox: { flexDirection: 'row', alignItems: 'center', height: 48, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 16, paddingRight: 6 },
+  askInput: { flex: 1, height: 46, fontSize: 15, fontFamily: FONT.regular, paddingVertical: 0 },
+  chip: { borderRadius: 999 },
+  send: { margin: 0 },
+  quick: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  askNote: { textAlign: 'right' },
   middle: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 28 },
   centred: { textAlign: 'center' },
   page: { paddingHorizontal: 22, paddingTop: ABOVE, paddingBottom: 40 },

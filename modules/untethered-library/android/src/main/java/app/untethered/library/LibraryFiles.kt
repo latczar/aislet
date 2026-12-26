@@ -63,6 +63,7 @@ class LibraryFiles(private val context: Context) {
     const val MIN_SAMPLE = 160 // characters: a passage shorter than this has nothing in it to quiz on
     const val SAMPLE_TRIES = 400 // the most passages `sample` looks at to find enough long ones (as in pc/library.py)
     const val CANDIDATES = 400 // the most passages a search reads to pick the best from (as in pc/library.py)
+    const val MAX_QUERY = 5000 // a question's words, each in all its forms (as in pc/library.py)
     const val SCHEMA = "1"
 
     const val EMPTY = "This file is empty."
@@ -154,6 +155,11 @@ class LibraryFiles(private val context: Context) {
         d.execSQL("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", arrayOf(SCHEMA))
       }
       d.rawQuery("SELECT count(*) FROM docs", null).use { it.moveToFirst() }
+      try {
+        d.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts4aux(passages)") // every word in the index, for near()
+      } catch (e: SQLiteException) {
+        // near() then finds nothing
+      }
       return d
     } catch (e: SQLiteException) {
       d.close()
@@ -685,9 +691,68 @@ class LibraryFiles(private val context: Context) {
 
   private fun wordsIn(text: String): Sequence<String> = WORD.findAll(fold(text)).map { it.value }
 
-  /** Plain words only, so nothing in a question can change how the search works. */
-  private fun queryTerms(query: String): List<String> =
-    wordsIn(query.take(500)).filter { it.length > 1 }.distinct().take(12).toList()
+  /**
+   * What to look for: each word with the other forms it may be written in, as the app sends them ("egg|eggs
+   * wifi|wi+fi", see fileQuery in src/library.ts). Plain words only, so nothing in a question can change how the
+   * search works.
+   */
+  private fun queryTerms(query: String): List<List<String>> {
+    val terms = ArrayList<List<String>>()
+    for (word in query.take(MAX_QUERY).split(Regex("\\s+"))) {
+      val forms = word.split('|').take(30).map { wordsIn(it).joinToString(" ") }.filter { it.length > 1 }.distinct()
+      if (forms.isNotEmpty() && forms !in terms) terms.add(forms)
+    }
+    return terms.take(12)
+  }
+
+  /** A way to ask whether a text has a word in any of its forms. A form may be two words ("wi fi"). */
+  private fun holder(text: String): (List<String>) -> Boolean {
+    val words = wordsIn(text).toList()
+    val have = words.toSet()
+    val line by lazy { " ${words.joinToString(" ")} " }
+    return { term -> term.any { form -> if (' ' !in form) form in have else line.contains(" $form ") } }
+  }
+
+  private fun anyForm(term: List<String>): String = term.joinToString(" OR ") { "\"$it\"" }
+
+  /** Whether one slip in typing makes one of these the other: a letter wrong, missed out, added, or two swapped. */
+  private fun oneSlip(typed: String, word: String): Boolean {
+    var i = 0
+    while (i < minOf(typed.length, word.length) && typed[i] == word[i]) i++
+    val a = typed.substring(i)
+    val b = word.substring(i)
+    return a != b && (a.drop(1) == b.drop(1) || a.drop(1) == b || a == b.drop(1) || (a.take(2) == b.take(2).reversed() && a.drop(2) == b.drop(2)))
+  }
+
+  /**
+   * For each word that isn't in any file, the commonest one that is and is one slip in typing away (or its plural
+   * is). The first letter is taken as right, so only that part of the list of words is read. As in pc/library.py.
+   */
+  fun near(words: List<String>): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    try {
+      val d = database()
+      for (typed in words.take(12)) {
+        val word = fold(typed)
+        if (word.length < 4 || wordsIn(word).toList() != listOf(word)) continue
+        if (d.rawQuery("SELECT 1 FROM words WHERE term = ? AND col = '*'", arrayOf(word)).use { it.moveToFirst() }) continue
+        var held = -1L
+        var best = ""
+        d.rawQuery("SELECT term, documents FROM words WHERE term >= ? AND term < ? AND col = '*'", arrayOf(word.take(1), word.take(1) + "\uDBFF\uDFFF")).use { c ->
+          while (c.moveToNext()) {
+            val term = c.getString(0) ?: continue
+            if (!oneSlip(word, term) && !(term.endsWith("s") && oneSlip(word, term.dropLast(1)))) continue
+            val n = c.getLong(1)
+            if (n > held || (n == held && term > best)) { held = n; best = term }
+          }
+        }
+        if (held >= 0) out[typed] = best
+      }
+    } catch (e: SQLiteException) {
+      // this SQLite can't list the index's words: nothing is suggested
+    }
+    return out
+  }
 
   private class Hit(val rowid: Long, val doc: Long, val section: String, val text: String, val title: String, val path: String)
 
@@ -700,9 +765,9 @@ class LibraryFiles(private val context: Context) {
     val shown = visible
     if (terms.isEmpty() || shown.isEmpty()) return emptyList()
     val d = database()
-    val rare = LinkedHashMap<String, Double>() // each word that's in the library: 1 when one passage holds it, near 0 when most do
+    val rare = LinkedHashMap<List<String>, Double>() // each word that's in the library: 1 when one passage holds it, near 0 when most do
     for (t in terms) {
-      val held = d.rawQuery("SELECT count(*) FROM passages WHERE passages MATCH ?", arrayOf("\"$t\"")).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+      val held = d.rawQuery("SELECT count(*) FROM passages WHERE passages MATCH ?", arrayOf(anyForm(t))).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
       if (held > 0) rare[t] = 1.0 / held
     }
     val names = ArrayList<Pair<Long, String>>()
@@ -714,14 +779,13 @@ class LibraryFiles(private val context: Context) {
       // be crowded out by other files'.
       if (title.isNotEmpty()) listOf(names.filter { it.second == title }.map { it.first })
       // The index doesn't hold file names, so files with one of the words in their name get a look of their own.
-      else listOf(null, names.filter { (_, name) -> wordsIn(name).any { it in terms } }.map { it.first })
+      else listOf(null, names.filter { (_, name) -> terms.any(holder(name)) }.map { it.first })
     val rows = LinkedHashMap<Long, Hit>()
     for (docs in looks) for (hit in holding(d, rare, docs)) if (hit.doc in shown) rows[hit.rowid] = hit
 
     class Scored(val hit: Hit, val held: Int, val rarity: Double)
     val scored = rows.values.map { h ->
-      val words = wordsIn("${h.title} ${h.section} ${h.text}").toSet()
-      val held = terms.filter { it in words }
+      val held = terms.filter(holder("${h.title} ${h.section} ${h.text}"))
       Scored(h, held.size, held.sumOf { rare[it] ?: 1.0 })
     }
     return scored.sortedWith(compareBy<Scored>({ -it.held }, { -it.rarity }, { it.hit.rowid })).take(limit).map { it.hit }.mapIndexed { i, h ->
@@ -734,7 +798,7 @@ class LibraryFiles(private val context: Context) {
    * Counted from the index alone, so a big library costs little and the order files were read in doesn't matter:
    * taking the first few hundred matches instead left out every file read later.
    */
-  private fun holding(d: SQLiteDatabase, rare: Map<String, Double>, docs: List<Long>?): List<Hit> {
+  private fun holding(d: SQLiteDatabase, rare: Map<List<String>, Double>, docs: List<Long>?): List<Hit> {
     if (rare.isEmpty() || docs?.isEmpty() == true) return emptyList()
     val within = if (docs == null) "" else " AND CAST(doc AS INTEGER) IN (${docs.joinToString(",")})"
     val each = rare.values.joinToString(" UNION ALL ") { "SELECT rowid AS id, $it AS rare FROM passages WHERE passages MATCH ?$within" }
@@ -743,7 +807,7 @@ class LibraryFiles(private val context: Context) {
       "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path " +
         "FROM (SELECT id FROM ($each) GROUP BY id ORDER BY count(*) DESC, sum(rare) DESC, id LIMIT $CANDIDATES) AS best " +
         "CROSS JOIN passages ON passages.rowid = best.id JOIN docs ON docs.id = CAST(passages.doc AS INTEGER)",
-      rare.keys.map { "\"$it\"" }.toTypedArray(),
+      rare.keys.map { anyForm(it) }.toTypedArray(),
     ).use { c ->
       while (c.moveToNext()) {
         out.add(Hit(c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: ""))

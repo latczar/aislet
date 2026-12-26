@@ -16,6 +16,8 @@ export const KEYS = {
   questionsAsked: 'questions-asked', // ids of the questions a day already asked, oldest first
   questionAnswers: 'question-answers', // answers given in the notification, still to learn from
   reading: 'reading', // the reader: text size, and how far into each file you are
+  pinnedBooks: 'pinned-books', // files kept at the top of the Library page
+  bookmarks: 'bookmarks', // places marked in your own files
 };
 
 export async function load<T>(key: string, fallback: T): Promise<T> {

@@ -19,7 +19,7 @@ import { HubError, type HubInfo, type HubTarget, STALE_PC_KEY, hubPing, hubReque
 import { findOurLaptop } from './discover';
 import {
   FILE_TYPES, type FileList, KIWIX_FOLDER, LIBRARY_FOLDER, OLD_LIBRARY_FOLDER, type LibraryBook, type LibraryHit, type LibraryPage, OTHER_FOLDERS,
-  libraryCandidates, overviewTitles, searchQuery, titleQueries,
+  fileQuery, findInFiles, libraryCandidates, overviewTitles, searchQuery, titleQueries, worthOffering, worthOfferingByMeaning,
 } from './library';
 import { fileLibrary, kiwixLibrary, nativeLibrary } from './libraryNative';
 import { KEYS, load, newId, remove, save, today } from './storage';
@@ -142,9 +142,9 @@ interface Store {
   removeLibrary(path: string): Promise<void>;
   openLibraryFolder: (() => Promise<void>) | null; // the PC shows the folder; null on a phone
   /** The Library page's search: passages in your libraries that hold these words, best first (one library, or all). */
-  findInLibrary(text: string, book?: string): Promise<LibraryHit[]>;
+  findInLibrary(text: string, book?: string): Promise<{ hits: LibraryHit[]; instead?: string }>; // `instead`: your own files had no match for what was typed, so they were searched for this
   /** A new chat that answers this question from these passages and names the source. */
-  askLibrary(question: string, hits: LibraryHit[]): Promise<void>;
+  askLibrary(question: string, hits: LibraryHit[], reading?: boolean): Promise<void>; // `reading`: the hits are the page open in the reader
   /** Quiz me: passages to ask about, in a random order: from your files (one, or all) and, with no file named, your notes. */
   quizPassages(book?: string): Promise<LibraryHit[]>;
   /** Quiz me: one question made from a passage by the AI in use, or null when the passage gave nothing worth asking. */
@@ -655,8 +655,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const mine = new Set(books.filter((b) => b.format !== 'zim').map((b) => b.title));
     const own = async (): Promise<LibraryPage[]> =>
       fileLibrary && mine.size
-        ? (await fileLibrary.search(query, mine.size === librariesRef.current.books.filter((b) => b.format !== 'zim').length ? 6 : 12)
-          .catch(() => [])).filter((p) => mine.has(p.bookTitle)).slice(0, 6)
+        ? (await fileLibrary.search(fileQuery(query), 20).catch(() => [])).filter((p) => mine.has(p.bookTitle))
         : [];
     const [kiwixPages, ownPages] = await Promise.all([kiwix(), own()]);
     const candidates = libraryCandidates(question, [...kiwixPages, ...ownPages], 4);
@@ -664,20 +663,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     // Judge by meaning when an embedding model is available, otherwise by sharing most of the question's words.
     const vectors = vec ? await engineRef.current.embed(candidates.map((c) => `${c.title}\n${c.text}`), 'document').catch(() => null) : null;
     const scored = vectors && vec
-      ? candidates.map((c, i) => ({ ...c, score: similarity(vec, vectors[i]) })).filter((c) => c.score >= 0.55)
-      : candidates.filter((c) => (c.match ?? 0) >= 0.6);
+      ? candidates.map((c, i) => ({ ...c, score: similarity(vec, vectors[i]) })).filter((c) => worthOfferingByMeaning(c.score, c))
+      : candidates.filter(worthOffering);
     return scored.sort((a, b) => b.score - a.score).slice(0, 3);
   }, []);
 
   /**
    * The Library page's search: passages that hold the words typed, best first, from every library that can be
    * searched (or just one). Nothing is judged or left out for being a weak match, as the person is looking for it,
-   * and "Never suggest" doesn't apply: that's about offers in a chat.
+   * and "Never suggest" doesn't apply: that's about offers in a chat. When nothing matches, words your files don't
+   * have are read as the nearest ones they do ("tomatos"), and the page says so.
    */
-  const findInLibrary = useCallback(async (text: string, book?: string): Promise<LibraryHit[]> => {
+  const findInLibrary = useCallback(async (text: string, book?: string) => {
     const books = librariesRef.current.books.filter((b) => b.searchable && !b.problem && (!book || b.title === book));
     const query = searchQuery(text);
-    if (!books.length || !query) return [];
+    if (!books.length || !query) return { hits: [] };
     const lib = kiwixLibrary;
     const zims = books.filter((b) => b.format === 'zim').map((b) => b.path);
     const kiwix = async (): Promise<LibraryPage[]> => {
@@ -687,10 +687,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return [...overviews, ...(await lib.search(zims, query, 8, 60000).catch(() => []))];
     };
     const mine = new Set(books.filter((b) => b.format !== 'zim').map((b) => b.title));
-    const own = async (): Promise<LibraryPage[]> =>
-      fileLibrary && mine.size ? (await fileLibrary.search(query, 20, book ?? '')).filter((p) => mine.has(p.bookTitle)) : [];
-    const [kiwixPages, ownPages] = await Promise.all([kiwix(), own()]);
-    return libraryCandidates(text, [...kiwixPages, ...ownPages], 12).filter((h) => (h.match ?? 0) > 0);
+    const own = async (): Promise<{ pages: LibraryPage[]; instead?: string }> => {
+      if (!fileLibrary || !mine.size) return { pages: [] };
+      const found = await findInFiles(fileLibrary, query, book ?? '');
+      return { ...found, pages: found.pages.filter((p) => mine.has(p.bookTitle)) };
+    };
+    const best = (of: string, pages: LibraryPage[]) => libraryCandidates(of, pages, 12).filter((h) => (h.match ?? 0) > 0);
+    const [kiwixPages, files] = await Promise.all([kiwix(), own()]);
+    if (!files.instead || !files.pages.length) return { hits: best(text, [...kiwixPages, ...files.pages]) };
+    return { hits: [...best(files.instead, files.pages), ...best(text, kiwixPages)].sort((a, b) => b.score - a.score).slice(0, 12), instead: files.instead };
   }, []);
 
   useEffect(() => {
@@ -1097,7 +1102,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [markDeleted, scheduleSync, unindex]);
 
   /** Ask the model to answer `userMsg`, given the earlier messages in `base`. */
-  const run = useCallback(async (base: Chat, userMsg: Message, opts?: { library?: LibraryHit[] }) => {
+  const run = useCallback(async (base: Chat, userMsg: Message, opts?: { library?: LibraryHit[]; reading?: boolean }) => {
     // Asked to stop a "get to know me" chat: from this message on it's an ordinary chat.
     const stopping = base.mode === 'interview' && stopsQuestions(userMsg.display ?? userMsg.content);
     if (stopping) base = { ...base, mode: undefined };
@@ -1201,7 +1206,7 @@ ${interviewPrompt(s.name)}` : prompt };
       // What the app found for this message (a look back, notes, libraries, the web, facts, how to set alarms) goes
       // with it, never in the chat that's saved. It's kept with the message while the chat stays open, so later
       // prompts begin exactly as this one did and only what's new is read.
-      const added = turnContext(s.name, { past, notes: hits, library, web, actions, memories: extra, stopQuestions: stopping, messages: texts });
+      const added = turnContext(s.name, { past, notes: hits, library, reading: !!opts?.library && opts.reading, web, actions, memories: extra, stopQuestions: stopping, messages: texts });
       const at = base.messages.length;
       for (const k of [...ps.added.keys()]) if (k >= at) ps.added.delete(k); // answered again: those messages are gone
       if (added) ps.added.set(at, { for: userMsg.content, text: added });
@@ -1360,13 +1365,13 @@ ${interviewPrompt(s.name)}` : prompt };
   }, [run]);
 
   /** From the Library page: a new chat that answers the question from the passages found there. */
-  const askLibrary = useCallback(async (question: string, hits: LibraryHit[]) => {
+  const askLibrary = useCallback(async (question: string, hits: LibraryHit[], reading = false) => {
     const t = question.trim();
     if (busyRef.current || !t || !hits.length) return;
     const now = Date.now();
     setNoted({});
     setFound({});
-    await run({ id: newId(), title: titleFrom(t), created: now, updated: now, messages: [] }, withAttachments(t), { library: hits.slice(0, 3) });
+    await run({ id: newId(), title: titleFrom(t), created: now, updated: now, messages: [] }, withAttachments(t), { library: hits.slice(0, 3), reading });
   }, [run]);
 
   // ---- Quiz me: questions from your own files and notes (src/quiz.ts) ----

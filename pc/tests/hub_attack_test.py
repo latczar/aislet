@@ -217,8 +217,15 @@ for zim in [k for k in listed if k.get("format") == "zim"][:1]:  # a made-up lib
     check("a Kiwix library is never handed to another app", s == 400, s)
 s, b = req("GET", "/api/library/books", headers={"X-Key": TOKEN}); check("library only answers POST", s == 404, s)
 for bad in (b'{"query": 5}', b'{"query": "x", "limit": 500}', b'{"query": "x", "limit": true}', b"[]", b"not json",
-            json.dumps({"query": "x" * 600}).encode()):
+            json.dumps({"query": "x" * 5001}).encode()):
     s, b = req("POST", "/api/library/search", bad, headers={"X-Key": TOKEN}); check(f"bad library search refused: {bad[:24]!r}", s == 400, s)
+s, b = req("POST", "/api/library/search", json.dumps({"query": " ".join("rent|rents|rented" for _ in range(40))}).encode(), headers={"X-Key": TOKEN})
+check("a question with every word in its forms is accepted", s == 200, s)
+s, plain, raw = phone("POST", "/api/library/near", json.dumps({"words": ["rnet"]}).encode()); check("phone can't ask about the laptop's library words", s == 403, s)
+for bad in (b'{"words": "rent"}', b'{"words": [5]}', json.dumps({"words": ["a"] * 13}).encode(), json.dumps({"words": ["a" * 101]}).encode(), b"[]", b"not json"):
+    s, b = req("POST", "/api/library/near", bad, headers={"X-Key": TOKEN}); check(f"bad near-words request refused: {bad[:24]!r}", s == 400, s)
+s, b = req("POST", "/api/library/near", json.dumps({"words": ['" OR 1=1 --', "rnet"]}).encode(), headers={"X-Key": TOKEN})
+check("near words are answered, and search syntax in one is harmless", s == 200 and isinstance(json.loads(b).get("near"), dict), s)
 # ---- Search the web: only the laptop's window, only DuckDuckGo, only a short query (no real search is made here) ----
 s, b = req("POST", "/api/search", b'{"query": "x"}'); check("web search needs credentials", s == 401, s)
 s, plain, raw = phone("POST", "/api/search", b'{"query": "x"}'); check("phone can't search through the laptop", s == 403, s)

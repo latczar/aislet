@@ -1617,6 +1617,18 @@ def check_library_files() -> str:
             raise CheckFailed('the Library search found the passage but does not offer "Ask Aislet"')
         if not find(nodes, contains='e2e-boiler-notes'):
             raise CheckFailed('the passage found does not say which file it is from')
+        # Words are found in their other forms ("storms breaking masts" finds "A storm broke the mast"), and a
+        # mistyped word that no file has is read as the nearest one that some file does, and the page says so.
+        for typed, found, what in (('storms breaking masts', 'broke the mast', 'a passage with the words in other forms'),
+                                   ('Zephyrian', 'Showing "zephyrion"', 'the note that a mistyped word was read as the nearest one')):
+            tap(editable(screen())[0])
+            wait_keyboard(True)
+            clear_focused_field()
+            type_text(typed)
+            hide_keyboard()
+            wait_for(what, timeout=30, contains=found)
+        if not find(screen(), contains='1.4 bar'):
+            raise CheckFailed('the mistyped word did not find the passage with the right one')
         tap(editable(screen())[0])
         wait_keyboard(True)
         clear_focused_field()
@@ -1643,7 +1655,7 @@ def check_library_files() -> str:
         after = remote_fingerprints(list(files))
         if after != before:
             raise CheckFailed(f'a file was changed by reading it: before {before}, after {after}')
-        return (f'{len(seen)} files listed (2 with reasons they can\'t be read); the Library search found the note; reply in '
+        return (f'{len(seen)} files listed (2 with reasons they can\'t be read); the Library search found the note, words in other forms and a mistyped word; reply in '
                 f'{time.time() - started:.0f} s used it{" and named it" if cited else ""}; all {len(files)} files unchanged')
     finally:
         if not delete_test_chat():
@@ -1783,11 +1795,15 @@ def reading_place() -> tuple[str, int]:
 
 def check_reader() -> str:
     """A made-up file opens to read from its first line, the place in it is kept when the app restarts, earlier text
-    is added without losing that place, and the file is left exactly as it was. Only Aislet can hand the file to
-    another app: a request from outside is refused."""
+    is added without losing that place, and the file is left exactly as it was. A bookmark and a pin are kept through
+    the restart too, the book is offered under "Carry on reading", and the bookmark opens where it was made. A
+    question asked about the page is answered from it in a chat, and the Library then has the book open again. Only
+    Aislet can hand the file to another app: a request from outside is refused."""
     local = Path(tempfile.mkdtemp(prefix='aislet-e2e-reader-'))
     h = screen_height()
     title = f'e2e-reader-{os.urandom(2).hex()}'  # a new name each run: the app keeps a place for each file it has opened
+    chat = {'open': False}  # the chat a question about the page starts, until it's deleted
+    made = {'mark': False, 'pin': False}  # the test's bookmark and pin, until they're taken out
     READER_FILE = f'{title}.md'
     try:
         shell(f'mkdir -p {LIBRARY_DIR}')
@@ -1816,22 +1832,41 @@ def check_reader() -> str:
         part, percent = reading_place()
         if percent < 5 or not part:
             raise CheckFailed(f'after scrolling on, the reader shows {part!r} at {percent}%')
+        tap(wait_for('the bookmark button', desc='Bookmark this place'))
+        wait_for('the bookmark button filled in', timeout=8, desc='Remove this bookmark')
+        made['mark'] = True
         key(4)  # Back closes the book, not the page
         carry = wait_for('"Carry on reading" on the file\'s page', timeout=8, text='Carry on reading')
         if not find(screen(), contains=f'{percent}% of the way'):
             raise CheckFailed(f'the file\'s page does not say {percent}% after closing the book there')
+        wait_for('the bookmark on the file\'s page', timeout=8, desc=f'Open the bookmark at {part}')
+        tap(wait_for('the pin button', desc=f'Pin {title} to the top'))
+        wait_for('the pin button filled in', timeout=8, desc=f'Unpin {title}')
+        made['pin'] = True
 
         check_launch()  # the place is kept on the phone, not just while the app is open
         go_tab('Library')
-        tap(scroll_either('the made-up handbook on the Library page', text=title))
+        wait_for('the handbook under "Carry on reading"', timeout=15, contains=f'Carry on reading {title}')
+        scroll_either('the Pinned heading', text='Pinned')
+        tap(scroll_either('the made-up handbook on the Library page', desc=f'Look in {title}'))  # by its label: "Carry on reading" has its name too
         tap(wait_for('"Carry on reading" after a restart', timeout=10, text='Carry on reading'))
         again_part, again = reading_place()
         if again_part != part or abs(again - percent) > 3:
             raise CheckFailed(f'left at {part} {percent}%, but it opened again at {again_part} {again}%')
-        tap(wait_for('"Show earlier"', timeout=8, text='Show earlier'))
+        # "Show earlier" adds text above without moving what's being read: the passage under the button stays where
+        # it is on the screen. The last lines of the passage before it then show at the top, so the bar may name the
+        # part before and a slightly lower percentage.
+        earlier = wait_for('"Show earlier"', timeout=8, text='Show earlier')
+        reading = next((n for n in screen() if len(n.text) > 120 and n.y1 > earlier.y2), None)
+        if not reading:
+            raise CheckFailed('no passage on the screen under "Show earlier"')
+        tap(earlier)
         time.sleep(2.5)
+        same = next((n for n in screen() if n.text == reading.text), None)
+        if not same or abs(same.y1 - reading.y1) > h * 0.04:
+            raise CheckFailed('"Show earlier" moved the text being read ' + (f'by {same.y1 - reading.y1} px' if same else 'off the screen'))
         after_part, after = reading_place()
-        if after_part != part or abs(after - again) > 3:
+        if abs(after - again) > 4:
             raise CheckFailed(f'"Show earlier" moved the place from {again_part} {again}% to {after_part} {after}%')
         shell(f'input swipe 540 {int(h * 0.35)} 540 {int(h * 0.7)} 300')  # the earlier text is there to scroll up to
         time.sleep(1.5)
@@ -1849,6 +1884,38 @@ def check_reader() -> str:
         time.sleep(1.2)
         tap(wait_for('the reader\'s close button', desc='Close the book'))
         wait_for('the file\'s page after closing the book', timeout=8, text='Carry on reading')
+        tap(wait_for('the bookmark, kept through the restart', timeout=8, desc=f'Open the bookmark at {part}'))
+        time.sleep(2)
+        marked_part, marked = reading_place()
+        if marked_part != part or abs(marked - percent) > 3:
+            raise CheckFailed(f'a bookmark made at {part} {percent}% opened at {marked_part} {marked}%')
+
+        # "Ask about this page": a chat answered from what's on screen. Typed, not a quick button, so the chat has the
+        # test's own title and nothing else is ever deleted.
+        tap(wait_for('the question button', desc='Ask about this page'))
+        wait_keyboard(True)
+        type_text(PAGE_QUESTION)
+        tap(wait_for('the question box\'s send button', timeout=8, desc='Ask'))
+        chat['open'] = True
+        wait_for('the chat the question opened', timeout=15, contains=PAGE_QUESTION[:24])
+        wait_reply()
+        about = ' '.join(n.text for n in screen() if n.text and n.text != PAGE_QUESTION)
+        if 'Wren' not in about:
+            raise CheckFailed(f'the answer about the page did not use it (no "Wren"): {about[:160]!r}')
+        cited = title in about
+        delete_test_chat()
+        chat['open'] = False
+        go_tab('Library')  # the book is open again, where it was
+        back_part, back = reading_place()
+        if back_part != part or abs(back - marked) > 3:
+            raise CheckFailed(f'asked about the page at {marked_part} {marked}%, but the Library came back at {back_part} {back}%')
+        tap(wait_for('the reader\'s close button', desc='Close the book'))
+        tap(wait_for('the bookmark\'s remove button', timeout=8, desc=f'Remove the bookmark at {part}'))  # nothing of the test's is kept
+        wait_gone('the bookmark', timeout=8, desc=f'Open the bookmark at {part}')
+        made['mark'] = False
+        tap(wait_for('the pin button', desc=f'Unpin {title}'))
+        wait_for('the pin taken out', timeout=8, desc=f'Pin {title} to the top')
+        made['pin'] = False
 
         # Handing a file to another app is Aislet's to do: nothing outside it can ask for one.
         outside = adb('shell', f'content read --uri content://{PKG}.library.open/library-own/{READER_FILE}', check=False, timeout=15)
@@ -1861,10 +1928,30 @@ def check_reader() -> str:
             raise CheckFailed(f'reading changed the file: {before} -> {now}')
         return (f'opened at its first line; left at {part} {percent}% and opened there again after a restart ({again}%); '
                 f'"Show earlier" kept the place ({after}%) and added the text above ({up_part} {up}%); text size kept it ({sized}%); '
+                f'the pin and the bookmark were kept, and the bookmark opened at {marked_part} {marked}%; '
+                f'a question about the page was answered from it{", naming the file" if cited else ""}, and the book was open again after ({back}%); '
                 'file unchanged; a read from outside the app is refused')
     finally:
+        try:  # nothing of the test's is kept, even when it gave up part-way (its own failure is the one to report)
+            if chat['open']:
+                delete_test_chat()
+            if made['mark'] or made['pin']:
+                check_launch()
+                go_tab('Library')
+                tap(scroll_either('the made-up handbook, to tidy up', desc=f'Look in {title}'))
+                time.sleep(1.5)
+                for wanted, starts in ((made['mark'], 'Remove the bookmark at '), (made['pin'], f'Unpin {title}')):
+                    button = next((n for n in screen() if wanted and n.desc.startswith(starts)), None)
+                    if button:
+                        tap(button)
+                        time.sleep(1)
+        except Exception:  # noqa: BLE001
+            pass
         adb('shell', f'rm -rf {LIBRARY_DIR}', check=False)
         shutil.rmtree(local, ignore_errors=True)
+
+
+PAGE_QUESTION = 'E2E check: what is the narrowboat called'  # no question mark: type_text can't type one
 
 
 def picker_tap(label: str, timeout: float = 15) -> None:

@@ -1,11 +1,12 @@
-// The Library page: your own files and Kiwix libraries in one place. Browse them, search inside them (and your notes,
-// chats and memory at the same time), ask Aislet to answer from what a search found, be quizzed on what's in them, and,
+// The Library page: your own files and Kiwix libraries in one place. Browse them, pin the ones you use most, carry on
+// with the one you were reading, search inside them (and your notes, chats and memory at the same time), ask Aislet to answer from what a search found, be quizzed on what's in them, and,
 // on the phone, add files without leaving the app. How libraries are used in answers is set in Settings → Libraries.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, View } from 'react-native';
 import {
   ActivityIndicator, Button, Divider, Icon, IconButton, List, Searchbar, SegmentedButtons, Snackbar, Surface, Text, TouchableRipple, useTheme,
 } from 'react-native-paper';
+import { type Bookmark, percentRead, pinnedBooks } from '../bookmarks';
 import { type ChatIndex, findChats } from '../brain';
 import { KIWIX_FOLDER, LIBRARY_FOLDER, type LibraryBook, type LibraryHit, describeBook, searchQuery } from '../library';
 import { fileLibrary } from '../libraryNative';
@@ -13,20 +14,24 @@ import { QUIZ_LENGTH, REVISIT_TITLE, worthAsking } from '../quiz';
 import { nativeReason, useStore } from '../store';
 import { tap } from './actions';
 import { discardPicked, pickFiles } from './attach';
+import { fold, wordForms } from '../words';
 import { useBackCloses } from './back';
+import { useBookmarks, usePins } from './books';
 import { confirm, formatSize, formatWhen } from './confirm';
 import { FeatureCard, FileBadge, IconBadge, Marked, Pill, SectionLabel, Shelf, excerpt, kindColour, plainPassage } from './libraryBits';
 import { PageTitle } from './PageTitle';
 import { Quiz, QuizCard, Revisit, useMisses } from './Quiz';
-import { Reader, useReadingPlace } from './Reader';
-import { Row, RowIcon } from './rows';
+import { Reader, useReading } from './Reader';
+import { MoreRow, Row, RowIcon } from './rows';
 import { FONT } from './theme';
 
-/** Your own files are listed one by one up to this many (anything needing attention first); the rest are counted. */
 /** Pressing and holding an open passage is for selecting its words: without this, letting go would close it. */
 const hold = () => undefined;
 
+/** Your own files are listed one by one up to this many (anything needing attention first); the rest are counted. */
 const SHOWN_FILES = 60;
+/** Bookmarks listed on a file's page before "Show all". */
+const SHOWN_MARKS = 4;
 /** Notes, chats and facts shown for a search: the Library page is about files, so these stay short. */
 const SHOWN_OTHER = 4;
 /** Passages shown on a file's own page, as a look inside it. */
@@ -40,11 +45,11 @@ function tidy(hit: LibraryHit): string {
   return plainPassage(hit.text, hit.title);
 }
 
-/** One file or library in the list: its badge, its name, and what kind and size it is. */
-function BookRow({ book, about, onPress }: { book: LibraryBook; about: string; onPress?: () => void }) {
+/** One file or library in the list: its badge, its name, and what kind and size it is. Press and hold to pin it. */
+function BookRow({ book, about, onPress, onLongPress }: { book: LibraryBook; about: string; onPress?: () => void; onLongPress?: () => void }) {
   const theme = useTheme();
   return (
-    <TouchableRipple onPress={onPress} disabled={!onPress} accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={onPress ? `Look in ${book.title}` : undefined}>
+    <TouchableRipple onPress={onPress} onLongPress={onLongPress} disabled={!onPress} accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={onPress ? `Look in ${book.title}` : undefined}>
       <View style={styles.item}>
         <FileBadge book={book} />
         <View style={styles.flex}>
@@ -54,6 +59,31 @@ function BookRow({ book, about, onPress }: { book: LibraryBook; about: string; o
         {onPress && <Icon source="chevron-right" size={20} color={theme.colors.onSurfaceVariant} />}
       </View>
     </TouchableRipple>
+  );
+}
+
+/** The book you were reading, one tap from where you left off, with how far you are along its foot. */
+function CarryOn({ book, percent, onPress }: { book: LibraryBook; percent: number; onPress: () => void }) {
+  const theme = useTheme();
+  const muted = { color: theme.colors.onSurfaceVariant };
+  return (
+    <Surface style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }]} elevation={0}>
+      <TouchableRipple onPress={onPress} accessibilityRole="button" accessibilityLabel={`Carry on reading ${book.title}, ${percent}% read`}>
+        <View>
+          <View style={styles.item}>
+            <FileBadge book={book} />
+            <View style={styles.flex}>
+              <Text variant="bodySmall" style={muted}>Carry on reading · {percent}%</Text>
+              <Text variant="titleSmall" numberOfLines={1} style={[styles.itemTitle, { color: theme.colors.onSurface }]}>{book.title}</Text>
+            </View>
+            <Icon source="book-open-page-variant-outline" size={20} color={theme.colors.onSurfaceVariant} />
+          </View>
+          <View style={[styles.track, { backgroundColor: theme.colors.surfaceVariant }]}>
+            <View style={[styles.track, { backgroundColor: kindColour(book.format, theme.dark), width: `${percent}%` }]} />
+          </View>
+        </View>
+      </TouchableRipple>
+    </Surface>
   );
 }
 
@@ -83,6 +113,9 @@ interface Props {
   onOpenSettings: () => void;
 }
 
+/** The file open in the reader (and the page it was opened from) when a question about its page took them to the chat: back on the Library, it's open again where they were. */
+let leftOpen: { reader: string; page: string | null } | null = null;
+
 export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpenSettings }: Props) {
   const theme = useTheme();
   const {
@@ -92,12 +125,15 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   const { access, books, elsewhere, folder, skipped, reading, problem } = libraries;
   const phone = Platform.OS !== 'web';
   const [query, setQuery] = useState('');
-  const [bookPath, setBookPath] = useState<string | null>(null); // looking inside one file or library
+  const [bookPath, setBookPath] = useState<string | null>(() => leftOpen?.page ?? null); // looking inside one file or library
   const [hits, setHits] = useState<(LibraryHit & { shown: string })[] | null>(null); // null: nothing searched yet
   const [searching, setSearching] = useState(false);
+  const [instead, setInstead] = useState<string | null>(null);  // nothing matched what was typed, so this was looked for
   const [open, setOpen] = useState<number | null>(null);         // the passage shown in full
   const [index, setIndex] = useState<ChatIndex | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [dropped, setDropped] = useState<Bookmark | null>(null); // a bookmark just taken out, to put back with "Undo"
+  const [allMarks, setAllMarks] = useState(false);
   const [adding, setAdding] = useState(false);
   const [moving, setMoving] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -105,7 +141,8 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   const [peeks, setPeeks] = useState<{ title: string; shown: string }[]>([]);   // a few passages of the file that's open
   const [peekOpen, setPeekOpen] = useState<number | null>(null);
   const [peekRound, setPeekRound] = useState(0);
-  const [reader, setReader] = useState<{ path: string; at?: number; again?: boolean } | null>(null); // a file open to read: where you left off, at a passage, or from the start again
+  const [reader, setReader] = useState<{ path: string; at?: number; mark?: Bookmark; again?: boolean } | null>(() => (leftOpen ? { path: leftOpen.reader } : null)); // a file open to read: where you left off, at a passage or a bookmark, or from the start again
+  useEffect(() => { leftOpen = null; }, []);
   const misses = useMisses();
 
   const book = books.find((b) => b.path === bookPath) ?? null;
@@ -130,7 +167,19 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   // Reading: your own files open as plain text in Aislet, or as they are in the app this device reads them with.
   const openBook = books.find((b) => b.path === reader?.path) ?? null;
   const canRead = !!fileLibrary?.read;
-  const place = useReadingPlace(canRead && book && book.format !== 'zim' ? book.path : undefined);
+  const { place, last } = useReading(canRead && book && book.format !== 'zim' ? book.path : undefined, books);
+  const { marks, add: addMark, drop: dropMark } = useBookmarks(canRead ? book?.path : undefined);
+  const [pins, setPin] = usePins();
+  const pinned = useMemo(() => pinnedBooks(pins, books), [pins, books]);
+  const pin = (b: LibraryBook) => {
+    tap();
+    const on = !pins.includes(b.path);
+    setPin(b.path, on).then(() => setToast(on ? `${b.title} is pinned to the top.` : `${b.title} isn't pinned any more.`)).catch((e) => setToast((e as Error).message));
+  };
+  useEffect(() => { // another file's page starts with its first few bookmarks, and nothing to undo
+    setAllMarks(false);
+    setDropped(null);
+  }, [bookPath]);
   // A saved web page isn't handed over: a browser could fetch things from the internet for it.
   const opensElsewhere = (b: LibraryBook) => !!fileLibrary?.openFile && b.format !== 'zim' && b.format !== 'html';
   const openFile = (b: LibraryBook) => {
@@ -146,6 +195,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
     setOpen(null);
     if (!asked) {
       setHits(null);
+      setInstead(null);
       setSearching(false);
       return undefined;
     }
@@ -153,10 +203,15 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
     setSearching(true);
     const timer = setTimeout(() => {
       findInLibrary(q, book?.title)
-        .then((found) => { if (live) setHits(found.map((h) => ({ ...h, shown: tidy(h) })).filter((h) => h.shown)); })
+        .then((found) => {
+          if (!live) return;
+          setHits(found.hits.map((h) => ({ ...h, shown: tidy(h) })).filter((h) => h.shown));
+          setInstead(found.instead ?? null);
+        })
         .catch((e) => {
           if (!live) return;
           setHits([]);
+          setInstead(null);
           setToast((e as Error).message);
         })
         .finally(() => { if (live) setSearching(false); });
@@ -188,9 +243,14 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
     if (asked && !book && !index) searchIndex().then(setIndex).catch(() => undefined);
   }, [asked, book, index, searchIndex]);
 
+  // What to mark in what was found: the words in any of their forms ("boil" marks "Boiled"), the longest first.
+  const lit = useMemo(
+    () => [...new Set((instead ? instead.split(' ') : terms).flatMap((w) => wordForms(w)))].sort((a, b) => b.length - a.length),
+    [terms, instead],
+  );
   const has = useCallback((text: string) => {
-    const t = text.toLowerCase();
-    return terms.every((w) => t.includes(w));
+    const t = fold(text);
+    return terms.every((w) => t.includes(w) || wordForms(w).some((form) => t.includes(form)));
   }, [terms]);
   const everywhere = asked && !book;
   // A file can be found by its name as well as by what it says: with a lot of books, that's how you get to one.
@@ -214,6 +274,19 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
     askLibrary(q, from).catch((e) => setToast((e as Error).message));
     onOpenChat();
   }, [busy, status?.ready, askLibrary, q, onOpenChat]);
+  // "Ask about this page" in the reader: a new chat, answered from what was on screen. False when it couldn't start.
+  const askPage = useCallback((question: string, from: LibraryHit[]) => {
+    if (busy) setToast('Wait for the reply being written to finish first.');
+    else if (!status?.ready) setToast("The AI isn't ready yet. Try again in a moment.");
+    else {
+      tap();
+      askLibrary(question, from, true).catch((e) => setToast((e as Error).message));
+      leftOpen = reader ? { reader: reader.path, page: bookPath } : null;
+      onOpenChat();
+      return true;
+    }
+    return false;
+  }, [busy, status?.ready, askLibrary, onOpenChat, reader, bookPath]);
 
   const add = useCallback(async () => {
     if (!addLibraryFiles) return;
@@ -235,7 +308,10 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   const order = (b: LibraryBook) => (b.pending ? 0 : b.problem ? 2 : 1); // being read now, then the ones to use, then any that can't be read
   const kiwix = books.filter((b) => b.format === 'zim');
   const own = books.filter((b) => b.format !== 'zim').sort((a, b) => order(a) - order(b) || a.title.localeCompare(b.title));
-  const shown = showAll ? own : own.slice(0, SHOWN_FILES);
+  // Pinned ones have their own place at the top, so they aren't listed again below.
+  const otherKiwix = kiwix.filter((b) => !pinned.includes(b));
+  const otherOwn = own.filter((b) => !pinned.includes(b));
+  const shown = showAll ? otherOwn : otherOwn.slice(0, SHOWN_FILES);
   const fromKiwix = elsewhere.every((b) => b.path.includes(`/${KIWIX_FOLDER}/`));
   const byTitle = useMemo(() => new Map(books.map((b) => [b.title, b])), [books]);
   const card = [styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.outlineVariant }];
@@ -248,6 +324,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
       <BookRow
         key={b.path} book={b} about={describeBook(b, formatSize(b.size), reading)}
         onPress={opens ? () => { tap(); setBookPath(b.path); setQuery(''); } : undefined}
+        onLongPress={opens ? () => pin(b) : undefined}
       />
     );
   };
@@ -285,6 +362,9 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         <SectionLabel count={hits?.length}>{book ? 'In this file' : 'In your files'}</SectionLabel>
         {searching && <ActivityIndicator size={14} />}
       </View>
+      {!!instead && !!hits?.length && (
+        <Text variant="bodySmall" style={[styles.instead, muted]}>No match for "{q}" in your files. Showing "{instead}".</Text>
+      )}
       {!!hits?.length && (
         <Surface style={card} elevation={0}>
           {listed(hits.map((h, i) => {
@@ -297,7 +377,7 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
                 label={`${h.book}${h.title ? `, ${h.title}` : ''}`}
                 onPress={() => setOpen(open === i ? null : i)}
               >
-                <Marked text={open === i ? h.shown : excerpt(h.shown, terms)} terms={terms} variant="bodyMedium" style={[styles.passage, muted]} selectable={open === i} />
+                <Marked text={open === i ? h.shown : excerpt(h.shown, lit)} terms={lit} variant="bodyMedium" style={[styles.passage, muted]} selectable={open === i} />
                 {open === i && (
                   <View style={styles.hitActions}>
                     <Button compact mode="contained-tonal" icon="message-question-outline" onPress={() => ask([h])}>Ask about this</Button>
@@ -395,6 +475,44 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
             </>
           )}
         </Surface>
+      )}
+      {usable && marks.length > 0 && (
+        <>
+          <SectionLabel count={marks.length}>Bookmarks</SectionLabel>
+          <Surface style={card} elevation={0}>
+            {(allMarks ? marks : marks.slice(0, SHOWN_MARKS)).map((m, i) => {
+              const where = `${percentRead(m.rank, m.rank, m.of)}% in`;
+              return (
+                <View key={m.rank}>
+                  {i > 0 && <Divider />}
+                  <TouchableRipple
+                    onPress={() => { tap(); setReader({ path: book.path, mark: m }); }} accessibilityRole="button"
+                    accessibilityLabel={`Open the bookmark at ${m.title || where}`}
+                  >
+                    <View style={[styles.peek, styles.mark]}>
+                      <View style={[styles.peekBar, { backgroundColor: kindColour(book.format, theme.dark) }]} />
+                      <View style={[styles.flex, styles.foundText]}>
+                        <Text variant="titleSmall" numberOfLines={1} style={[styles.itemTitle, { color: theme.colors.onSurface }]}>{m.title ? `${m.title} · ${where}` : where}</Text>
+                        {!!m.text && <Text variant="bodyMedium" numberOfLines={2} style={[styles.passage, muted]}>{m.text}</Text>}
+                      </View>
+                      <IconButton
+                        icon="close" size={18} style={styles.markOff} iconColor={theme.colors.onSurfaceVariant}
+                        accessibilityLabel={`Remove the bookmark at ${m.title || where}`}
+                        onPress={() => { tap(); dropMark(m.rank).then(() => setDropped(m)).catch((e) => setToast((e as Error).message)); }}
+                      />
+                    </View>
+                  </TouchableRipple>
+                </View>
+              );
+            })}
+            {!allMarks && marks.length > SHOWN_MARKS && (
+              <>
+                <Divider />
+                <MoreRow label={`Show all ${marks.length}`} icon="chevron-down" onPress={() => setAllMarks(true)} />
+              </>
+            )}
+          </Surface>
+        </>
       )}
       {quizFiles && book.format !== 'zim' && usable && (
         <QuizCard
@@ -583,7 +701,10 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   if (reader && openBook) {
     return (
       <View style={styles.flex}>
-        <Reader book={openBook} at={reader.at} again={reader.again} onClose={() => setReader(null)} onOpenFile={opensElsewhere(openBook) ? () => openFile(openBook) : undefined} />
+        <Reader
+          book={openBook} at={reader.at} mark={reader.mark} again={reader.again} onClose={() => setReader(null)} onSay={setToast} onAsk={askPage}
+          onOpenFile={opensElsewhere(openBook) ? () => openFile(openBook) : undefined}
+        />
         <Snackbar visible={!!toast} onDismiss={() => setToast(null)} duration={4000}>{toast ?? ''}</Snackbar>
       </View>
     );
@@ -618,6 +739,11 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
               <Text variant="titleMedium" numberOfLines={2} style={styles.headline}>{book.title}</Text>
               <Text variant="bodySmall" style={muted}>{describeBook(book, formatSize(book.size), reading)}</Text>
             </View>
+            <IconButton
+              icon={pins.includes(book.path) ? 'pin' : 'pin-outline'} style={styles.pin}
+              iconColor={pins.includes(book.path) ? theme.colors.primary : theme.colors.onSurfaceVariant}
+              accessibilityLabel={pins.includes(book.path) ? `Unpin ${book.title}` : `Pin ${book.title} to the top`} onPress={() => pin(book)}
+            />
           </View>
         )}
 
@@ -638,6 +764,9 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         {!quiz && results}
         {!quiz && inside}
 
+        {home && canRead && last && (
+          <CarryOn book={last.book} percent={last.percent} onPress={() => { tap(); setReader({ path: last.book.path }); }} />
+        )}
         {home && (quizFiles || quizNotes || misses.length > 0) && (
           <QuizCard
             title="Quiz me"
@@ -655,22 +784,28 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
             {notices.map((row, i) => <View key={i}>{i > 0 && <Divider />}{row}</View>)}
           </Surface>
         )}
-        {home && kiwix.length > 0 && (
+        {home && pinned.length > 0 && (
           <>
-            <SectionLabel count={kiwix.length}>Offline libraries</SectionLabel>
-            <Surface style={card} elevation={0}>{listed(kiwix.map(bookRow))}</Surface>
+            <SectionLabel count={pinned.length} icon="pin-outline">Pinned</SectionLabel>
+            <Surface style={card} elevation={0}>{listed(pinned.map(bookRow))}</Surface>
           </>
         )}
-        {home && own.length > 0 && (
+        {home && otherKiwix.length > 0 && (
           <>
-            <SectionLabel count={own.length}>Your files</SectionLabel>
+            <SectionLabel count={otherKiwix.length}>Offline libraries</SectionLabel>
+            <Surface style={card} elevation={0}>{listed(otherKiwix.map(bookRow))}</Surface>
+          </>
+        )}
+        {home && otherOwn.length > 0 && (
+          <>
+            <SectionLabel count={otherOwn.length}>Your files</SectionLabel>
             <Surface style={card} elevation={0}>
               {listed(shown.map(bookRow))}
-              {own.length > shown.length && (
+              {otherOwn.length > shown.length && (
                 <>
                   <Divider />
                   <Button compact icon="chevron-down" onPress={() => setShowAll(true)} style={styles.more}>
-                    Show all {own.length.toLocaleString('en-GB')} files
+                    Show all {otherOwn.length.toLocaleString('en-GB')} files
                   </Button>
                 </>
               )}
@@ -696,6 +831,12 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
         )}
       </ScrollView>
       <Snackbar visible={!!toast} onDismiss={() => setToast(null)} duration={4000}>{toast ?? ''}</Snackbar>
+      <Snackbar
+        visible={!!dropped && !toast} onDismiss={() => setDropped(null)} duration={5000}
+        action={{ label: 'Undo', onPress: () => { if (dropped) addMark(dropped).catch((e) => setToast((e as Error).message)); } }}
+      >
+        Bookmark removed.
+      </Snackbar>
     </View>
   );
 }
@@ -707,14 +848,17 @@ const styles = StyleSheet.create({
   headline: { fontFamily: FONT.semibold },
   tagline: { flexBasis: '100%', marginTop: -8 },
   hero: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  pin: { margin: 0, marginRight: -8 },
   back: { margin: 0, marginLeft: -8, marginRight: -4 },
   card: { borderRadius: 18, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
   search: { height: 48, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
   searchInput: { minHeight: 48, fontSize: 15, paddingVertical: 0 },
   labelRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  instead: { paddingHorizontal: 4, marginTop: -6 },
   // A row in a card: a badge, then a title over a line or two
   item: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11, minHeight: 62 },
   itemTitle: { fontFamily: FONT.medium },
+  track: { height: 3 },
   inset: { marginLeft: 66 },
   insetSmall: { marginLeft: 58 },
   found: { alignItems: 'flex-start', minHeight: 0 },
@@ -725,6 +869,8 @@ const styles = StyleSheet.create({
   // A passage on a file's page, with a bar in the colour of the file's kind, as a quotation has
   peek: { flexDirection: 'row', gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
   peekBar: { width: 3, borderRadius: 2, opacity: 0.7 },
+  mark: { paddingRight: 4 },
+  markOff: { margin: 0, alignSelf: 'center' },
   shuffle: { marginVertical: -4 },
   shuffleLabel: { fontSize: 13 },
   pad: { padding: 16, gap: 10 },

@@ -315,7 +315,7 @@ export function hubNewCode(): Promise<{ code: string; salt: string; urls: string
 }
 
 /** PC only: the laptop's own library folder (list, read, search or open it). */
-export function hubLibrary<T>(action: 'books' | 'index' | 'search' | 'sample' | 'read' | 'open-file' | 'open' | 'kiwix-search' | 'kiwix-titles' | 'kiwix-read', body: unknown = {}, timeoutMs = 15000): Promise<T> {
+export function hubLibrary<T>(action: 'books' | 'index' | 'search' | 'near' | 'sample' | 'read' | 'open-file' | 'open' | 'kiwix-search' | 'kiwix-titles' | 'kiwix-read', body: unknown = {}, timeoutMs = 15000): Promise<T> {
   return call<T>(localHub()!, `/api/library/${action}`, { method: 'POST', body }, timeoutMs);
 }
 

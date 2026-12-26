@@ -3,7 +3,8 @@
 // full-text index, your own files with Aislet's index of them), picks the passages that best match, and
 // gives those to the AI, which names the file or article it used. Libraries are searched on the device that
 // holds them. Your own files are only ever read: Aislet never changes, moves or deletes them.
-import { STOP_WORDS, chunkText, keywordScore } from './brain';
+import { STOP_WORDS, chunkText } from './brain';
+import { asked, matchOf, wordForms } from './words';
 
 /** 'zim' is a Kiwix library; the rest are your own files. */
 export type LibraryFormat = 'zim' | 'pdf' | 'epub' | 'text' | 'markdown' | 'html' | string;
@@ -50,7 +51,8 @@ export interface FileRead {
 export interface FileLibrary {
   books(): Promise<FileList>;  // quick: no file contents read
   index(): Promise<FileList>;  // reads new and changed files; can take a while the first time
-  search(query: string, limit: number, book?: string): Promise<LibraryPage[]>; // in one file when its title is given
+  search(query: string, limit: number, book?: string): Promise<LibraryPage[]>; // a `fileQuery`; in one file when its title is given
+  near?(words: string[]): Promise<Record<string, string>>; // for words no file holds, the nearest one that some file does: a slip in typing
   sample?(limit: number, book?: string): Promise<LibraryPage[]>; // passages picked at random (for Quiz me), from one file when its title is given
   read?(path: string, start: number, limit: number, at?: number): Promise<FileRead>; // one file in order; `at`: start at this passage number instead
   openFile?(path: string): Promise<void>; // in the app this device opens that kind of file with; the file is only read
@@ -66,7 +68,9 @@ export interface LibraryHit {
   title: string;  // the article, or the part of your file; may be empty
   text: string;
   score: number;  // for ordering
-  match?: number; // share of the question's words in the passage
+  match?: number; // share of the question's words in the passage, in any form
+  telling?: boolean; // one of them says something, rather than only "time" or "best"
+  named?: boolean;   // and one of those is in the name of the file or of the part: it's what the passage is about
   file?: string;  // your own file: its path, so the reader can open it
   at?: number;    // your own file: the passage's number in it, so the reader can open there
 }
@@ -94,11 +98,16 @@ const ASKING = new Set(
 
 /** The words worth searching for: the question without filler. Kiwix ranks by how well pages match. */
 export function searchQuery(question: string): string {
-  const words = question.toLowerCase().replace(/[’']/g, "'").match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? [];
+  const words = question.toLowerCase().replace(/[’']/g, "'").replace(/\bhow (much|many|long|often|far|big|old|soon)\b/g, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? [];
   const kept = words
     .map((w) => w.replace(/'s$/, ''))
     .filter((w) => w.length > 1 && !STOP_WORDS.has(w) && !ASKING.has(w));
   return [...new Set(kept)].slice(0, 12).join(' ');
+}
+
+/** What your own files are searched for: each word with the other forms it may be written in, "egg|eggs boil|boiled". */
+export function fileQuery(query: string): string {
+  return query.split(' ').filter(Boolean).map((w) => wordForms(w).map((form) => form.replace(/ /g, '+')).join('|')).join(' ');
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', deg: '°', times: '×' };
@@ -170,30 +179,96 @@ export function overviewTitles(query: string, found: LibraryTitle[], max = 2): L
 }
 
 /**
- * The best passages from the pages a search found: up to two per page, scored by how many of the
- * question's words they contain, with a little extra for a matching title and a high search rank.
+ * The best passages from the pages a search found: up to two per page, scored by how many of the question's words
+ * they hold in any form, counting the names of the file and the part they're in. Words side by side as they were asked
+ * ("front tyre"), a matching heading and a high search rank each add a little.
  */
 export function libraryCandidates(question: string, pages: LibraryPage[], max = 6): LibraryHit[] {
   const seen = new Set<string>();
   const candidates: LibraryHit[] = [];
+  const q = asked(searchQuery(question).split(' '));
   for (const page of pages) {
     const key = `${page.book}\n${page.path}`;
     const kiwix = page.html !== undefined;
     if (seen.has(key) || (kiwix && isTranslation(page.title))) continue;
     seen.add(key);
-    const bonus = keywordScore(question, page.title) * 0.15 + 0.1 / (1 + page.rank);
+    const name = kiwix ? page.title : `${page.bookTitle}. ${page.title}`;
+    const named = matchOf(q, name).telling;
+    const bonus = matchOf(q, page.title).share * 0.15 + 0.1 / (1 + page.rank);
     // Kiwix pages have menus and captions to skip; your own notes can be short and still be the answer.
     chunkText(kiwix ? htmlToText(page.html ?? '') : (page.text ?? ''), 700)
       .filter((c) => c.length >= (kiwix ? 120 : 1))
-      .map((text) => ({ text, score: keywordScore(question, text) }))
+      .map((text) => {
+        const whole = matchOf(q, `${name}. ${text}`);
+        const inside = matchOf(q, text);
+        return { text, match: whole.share, telling: whole.telling, score: whole.share + inside.share * 0.2 + inside.pairs * 0.1 };
+      })
       .sort((a, b) => b.score - a.score)
       .slice(0, 2)
       .forEach((c) => candidates.push({
-        book: page.bookTitle, title: page.title, text: c.text, score: c.score + bonus, match: c.score,
+        book: page.bookTitle, title: page.title, text: c.text, score: c.score + bonus, match: c.match, telling: c.telling, named,
         ...(kiwix ? {} : { file: page.book, at: passageNumber(page.path) }),
       }));
   }
   return candidates.sort((a, b) => b.score - a.score).slice(0, max);
+}
+
+/** The most of a page that goes with a question about it: about two screens of text, which leaves the AI room to answer. */
+const PAGE_CHARS = 3600;
+
+/**
+ * What's on screen in the reader, as the passages a question about it is answered from ("Ask about this page"): in
+ * reading order, neighbours in one part joined, three parts at most.
+ */
+export function pageHits(book: { title: string; path: string }, pages: LibraryPage[]): LibraryHit[] {
+  const hits: LibraryHit[] = [];
+  let left = PAGE_CHARS;
+  for (const p of pages) {
+    const text = (p.text ?? '').trim().slice(0, left);
+    if (!text) continue;
+    const title = p.title.trim().toLowerCase() === book.title.trim().toLowerCase() ? '' : p.title; // not the file's name twice
+    const last = hits[hits.length - 1];
+    if (last && last.title === title) last.text += `\n\n${text}`;
+    else if (hits.length === 3) break;
+    else hits.push({ book: book.title, title, text, score: 1, match: 1, file: book.path, at: passageNumber(p.path) });
+    left -= text.length;
+    if (left <= 0) break;
+  }
+  return hits;
+}
+
+/**
+ * The Library page's search of your own files: the passages holding the words typed, in any form. When nothing at all
+ * matches, words your files don't have are read as the nearest ones they do ("tomatos"), and `instead` says what was
+ * looked for.
+ */
+export async function findInFiles(files: Pick<FileLibrary, 'search' | 'near'>, query: string, book = ''): Promise<{ pages: LibraryPage[]; instead?: string }> {
+  const pages = await files.search(fileQuery(query), 20, book);
+  if (pages.length || !files.near) return { pages };
+  const near = await files.near(query.split(' ')).catch((): Record<string, string> => ({}));
+  const instead = query.split(' ').map((w) => near[w] ?? w).join(' ');
+  if (instead === query) return { pages };
+  const found = await files.search(fileQuery(instead), 20, book);
+  return found.length ? { pages: found, instead } : { pages };
+}
+
+/**
+ * Whether a passage shares enough of the question to offer it in a chat, when there's no meaning model to judge by:
+ * most of the question's words, or about half when the file or the part is named for one of them ("how do I treat a
+ * burn" and a part called "Burns" that never says "treat").
+ */
+export function worthOffering(hit: LibraryHit): boolean {
+  const match = hit.match ?? 0;
+  return !!hit.telling && (match >= 0.6 || (!!hit.named && match >= 0.45));
+}
+
+/**
+ * The same with a meaning model's score for the passage (1 is the same meaning): clearly about the question, or
+ * fairly close and sharing its words too. In scripts/eval/search.mjs --meaning, unrelated passages that happened to
+ * share a word scored up to 0.58 and the right ones 0.66 or more (26 Dec 2026).
+ */
+export function worthOfferingByMeaning(similarity: number, hit: LibraryHit): boolean {
+  return similarity >= 0.6 || (similarity >= 0.55 && worthOffering(hit));
 }
 
 const KINDS: Record<string, string> = { pdf: 'PDF', epub: 'Ebook', text: 'Text', markdown: 'Markdown', html: 'Web page' };

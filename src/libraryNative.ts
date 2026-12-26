@@ -22,6 +22,7 @@ export interface NativeLibrary {
   filesBooks(dirs: string[]): Promise<Omit<FileList, 'folder'>>;
   filesIndex(dirs: string[]): Promise<Omit<FileList, 'folder'>>;
   filesSearch(query: string, limit: number, title?: string): Promise<LibraryPage[]>; // title: '' for every file; unknown before 1.3.0
+  filesNear?(words: string[]): Promise<Record<string, string>>; // missing before 1.3.0
   filesSample?(limit: number, title: string): Promise<LibraryPage[]>; // missing before 1.3.0
   filesRead?(path: string, start: number, limit: number, at: number): Promise<FileRead>; // missing before 1.3.0
   openFile?(path: string): Promise<void>; // missing before 1.3.0
@@ -43,6 +44,7 @@ export const fileLibrary: FileLibrary | null = nativeLibrary && (() => {
     index: async () => ({ folder: folder(), ...(await lib.filesIndex(dirs())) }),
     // The file's title is only sent to a native part that knows it (1.3.0 on): an older one refuses a third thing.
     search: (query: string, limit: number, book = '') => (lib.filesSample ? lib.filesSearch(query, limit, book) : lib.filesSearch(query, limit)),
+    near: lib.filesNear ? (words: string[]) => lib.filesNear!(words) : undefined,
     sample: lib.filesSample ? (limit: number, book = '') => lib.filesSample!(limit, book) : undefined,
     read: lib.filesRead ? (path: string, start: number, limit: number, at = 0) => lib.filesRead!(path, start, limit, at) : undefined,
     openFile: lib.openFile ? (path: string) => lib.openFile!(path) : undefined,

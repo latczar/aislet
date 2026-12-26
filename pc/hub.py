@@ -856,10 +856,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library/search":
             data = parse_json(body)
             query, limit, book = (data.get("query"), data.get("limit", 8), data.get("book", "")) if isinstance(data, dict) else (None, None, None)
-            if (not isinstance(query, str) or len(query) > 500 or not isinstance(limit, int) or isinstance(limit, bool)
+            if (not isinstance(query, str) or len(query) > library.MAX_QUERY or not isinstance(limit, int) or isinstance(limit, bool)
                     or not 1 <= limit <= 20 or not isinstance(book, str) or len(book) > 500):
                 raise ValueError("Bad request.")
             return self.send_json({"pages": files.search(query, limit, book)})
+        if path == "/api/library/near":
+            data = parse_json(body)
+            words = data.get("words") if isinstance(data, dict) else None
+            if not isinstance(words, list) or len(words) > 12 or any(not isinstance(w, str) or len(w) > 100 for w in words):
+                raise ValueError("Bad request.")
+            return self.send_json({"near": files.near(words)})
         if path == "/api/library/sample":
             data = parse_json(body)
             book, limit = (data.get("book", ""), data.get("limit", 8)) if isinstance(data, dict) else (None, None)

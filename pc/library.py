@@ -47,6 +47,7 @@ PASSAGE, MAX_PASSAGE = 700, 1200
 MIN_SAMPLE = 160  # characters: a passage shorter than this has nothing in it to quiz on
 SAMPLE_TRIES = 400  # the most passages `sample` looks at to find enough long ones (as in LibraryFiles.kt)
 CANDIDATES = 400  # the most passages a search reads to pick the best from (as in LibraryFiles.kt)
+MAX_QUERY = 5000  # a question's words, each in all its forms
 SCHEMA = "1"
 
 
@@ -383,9 +384,33 @@ def words_in(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", fold(text))
 
 
-def query_terms(query: str) -> list[str]:
-    """Plain words only, so nothing in a question can change how the search works."""
-    return list(dict.fromkeys(w for w in words_in(query[:500]) if len(w) > 1))[:12]
+def query_terms(query: str) -> list[tuple[str, ...]]:
+    """What to look for: each word with the other forms it may be written in, as the app sends them ("egg|eggs
+    wifi|wi+fi", see fileQuery in src/library.ts). Plain words only, so nothing in a question can change how the
+    search works."""
+    terms = []
+    for word in query[:MAX_QUERY].split():
+        forms = tuple(dict.fromkeys(f for f in (" ".join(words_in(form)) for form in word.split("|")[:30]) if len(f) > 1))
+        if forms and forms not in terms:
+            terms.append(forms)
+    return terms[:12]
+
+
+def holder(text: str):
+    """A way to ask whether a text has a word in any of its forms. A form may be two words ("wi fi")."""
+    words = words_in(text)
+    have = set(words)
+    line = f" {' '.join(words)} "
+    return lambda term: any(form in have if " " not in form else f" {form} " in line for form in term)
+
+
+def one_slip(typed: str, word: str) -> bool:
+    """Whether one slip in typing makes one of these the other: a letter wrong, missed out, added, or two swapped."""
+    i = 0
+    while i < min(len(typed), len(word)) and typed[i] == word[i]:
+        i += 1
+    a, b = typed[i:], word[i:]
+    return a != b and (a[1:] == b[1:] or a[1:] == b or a == b[1:] or (a[:2] == b[:2][::-1] and a[2:] == b[2:]))
 
 
 # ---- The library -------------------------------------------------------------------------------
@@ -439,6 +464,10 @@ class FileLibrary:
                 db.execute("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", (SCHEMA,))
                 db.commit()
             db.execute("SELECT count(*) FROM docs").fetchone()
+            try:
+                db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts4aux(passages)")  # every word in the index, for near()
+            except sqlite3.OperationalError:
+                pass  # near() then finds nothing
             return db
         except sqlite3.DatabaseError:
             db.close()
@@ -605,7 +634,7 @@ class FileLibrary:
         with self.connect() as db:
             rare = {}  # each word that's in the library: 1 when one passage holds it, near 0 when most do
             for t in terms:
-                held = db.execute("SELECT count(*) FROM passages WHERE passages MATCH ?", (f'"{t}"',)).fetchone()[0]
+                held = db.execute("SELECT count(*) FROM passages WHERE passages MATCH ?", (self._any_form(t),)).fetchone()[0]
                 if held:
                     rare[t] = 1 / held
             names = [(doc, name) for doc, name in db.execute("SELECT id, title FROM docs") if doc in visible]
@@ -615,22 +644,47 @@ class FileLibrary:
                 looks = [[doc for doc, name in names if name == title]]
             else:
                 # The index doesn't hold file names, so files with one of the words in their name get a look of their own.
-                looks = [None, [doc for doc, name in names if not set(terms).isdisjoint(words_in(name))]]
+                looks = [None, [doc for doc, name in names if any(map(holder(name), terms))]]
             for docs in looks:
                 for r in self._holding(db, rare, docs):
                     if r[1] in visible:
                         rows[r[0]] = r
 
         def order(r: tuple) -> tuple:
-            words = set(words_in(f"{r[4]} {r[2]} {r[3]}"))
-            held = [t for t in terms if t in words]
+            has = holder(f"{r[4]} {r[2]} {r[3]}")
+            held = [t for t in terms if has(t)]
             return -len(held), -sum(rare.get(t, 1) for t in held), r[0]
 
         return [{"book": r[5], "bookTitle": r[4], "path": f"#{r[0]}", "title": r[2], "rank": i, "text": r[3]}
                 for i, r in enumerate(sorted(rows.values(), key=order)[:limit])]
 
+    def near(self, words: list[str]) -> dict[str, str]:
+        """For each word that isn't in any file, the commonest one that is and is one slip in typing away (or its
+        plural is). The first letter is taken as right, so only that part of the list of words is read."""
+        out = {}
+        try:
+            with self.connect() as db:
+                for typed in words[:12]:
+                    word = fold(typed)
+                    if len(word) < 4 or words_in(word) != [word]:
+                        continue
+                    if db.execute("SELECT 1 FROM words WHERE term = ? AND col = '*'", (word,)).fetchone():
+                        continue
+                    close = [(held, term) for term, held in db.execute(
+                        "SELECT term, documents FROM words WHERE term >= ? AND term < ? AND col = '*'", (word[0], word[0] + "\U0010ffff"))
+                        if one_slip(word, term) or (term.endswith("s") and one_slip(word, term[:-1]))]
+                    if close:
+                        out[typed] = max(close)[1]
+        except sqlite3.OperationalError:
+            pass  # this SQLite can't list the index's words: nothing is suggested
+        return out
+
     @staticmethod
-    def _holding(db: sqlite3.Connection, rare: dict[str, float], docs: list[int] | None) -> list[tuple]:
+    def _any_form(term: tuple[str, ...]) -> str:
+        return " OR ".join(f'"{form}"' for form in term)
+
+    @staticmethod
+    def _holding(db: sqlite3.Connection, rare: dict[tuple[str, ...], float], docs: list[int] | None) -> list[tuple]:
         """The passages holding the most of these words, rarer words first among equals, from every file or only `docs`.
         Counted from the index alone, so a big library costs little and the order files were read in doesn't matter:
         taking the first few hundred matches instead left out every file read later."""
@@ -642,7 +696,7 @@ class FileLibrary:
             "SELECT passages.rowid, CAST(passages.doc AS INTEGER), passages.section, passages.text, docs.title, docs.path "
             f"FROM (SELECT id FROM ({each}) GROUP BY id ORDER BY count(*) DESC, sum(rare) DESC, id LIMIT {CANDIDATES}) AS best "
             "CROSS JOIN passages ON passages.rowid = best.id JOIN docs ON docs.id = CAST(passages.doc AS INTEGER)",
-            [f'"{t}"' for t in rare],
+            [FileLibrary._any_form(t) for t in rare],
         ).fetchall()
 
     def sample(self, limit: int, title: str = "") -> list[dict]:
