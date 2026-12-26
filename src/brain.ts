@@ -75,8 +75,15 @@ export function systemPrompt(
   }
   const current = memories.filter((m) => !m.until);
   if (current.length) {
-    lines.push('', `What you know about ${who} from earlier chats (use a fact only when it helps with what they asked; ` +
-      "never bring the others up, and don't recite them):", ...factLines(current));
+    // Small models like to show what they know: "since you're training for a half marathon" in tips for getting to
+    // sleep, a note about an allergy under a recipe with nothing to be allergic to. So the rule is what a fact is for,
+    // and it comes after the facts, where it's read last. Checked by the `ignore` and `memory` cases in scripts/eval.
+    lines.push('', `What you know about ${who} from earlier chats. It's background, not something to show:`, ...factLines(current),
+      'Use one of these facts only when the answer would be wrong or different without it: a name they ask for, what ' +
+      "they can't eat when you choose food for them, how they like things done. Otherwise answer exactly as you would " +
+      "for anyone, with none of these facts in it: not their job, town, family, pets, car, health, goals or plans. " +
+      "Don't add a note, caution or tip because of one, don't write a message to someone they know unless they ask " +
+      'for one, and never say an answer is tailored to them.');
   }
   lines.push(
     '',
@@ -212,7 +219,7 @@ export function turnContext(name: string, found: TurnFound, now = new Date()): s
   const parts: string[][] = [];
   if (found.past) parts.push(pastLines(name, found.past, now));
   if (found.memories?.length) {
-    parts.push([`More of what you know about ${who} (use a fact only when it helps with what they asked):`, ...factLines(found.memories)]);
+    parts.push([`More of what you know about ${who} (background: use a fact only when the answer would be wrong or different without it):`, ...factLines(found.memories)]);
   }
   if (found.notes?.length) {
     parts.push([

@@ -150,13 +150,15 @@ Before and after a change to prompts, memory, models or the engines, compare aga
   This sends 30 made-up prompts (`scripts/eval/cases.mjs`) to Ollama and checks each answer with pass/fail rules. The checks cover:
   - knowing it is Aislet;
   - never claiming an alarm is set;
-  - using memories only when relevant;
+  - using memories only when relevant (`ignore`: nothing about them in an answer that doesn't need it; `memory`: a fact used when it matters, and nothing with peanuts suggested to someone allergic to them);
   - not inventing sources;
   - short answers with no filler;
   - drafts in their own card;
   - Get to know me.
 
   It builds every prompt with the app's own `src/brain.ts` and sends it with `src/engine/ollama.ts`, loaded by plain Node 22.18+ (`scripts/eval/hooks.mjs` stands in for Expo, React Native and the hub), so it needs no packages. Use `--model qwen3.5:4b` for another model and `--only <case or group>` for a few cases. To add cases, put a `.mjs` file in `scripts/eval/cases/` (its README shows how); it's loaded by itself. A few cases can flip between runs even with fixed seeds, so treat ±2 as noise.
+
+  The rule for facts comes after them in `systemPrompt` (`src/brain.ts`): a fact is used only when the answer would be wrong or different without it. On 26 Dec 2026 that took answers free of unrelated facts from 22/36 to 52/54 on `qwen3.5:9b` and from 31/36 to 53/54 on `qwen3.5:4b`, with the rest of the suite unchanged (9b: 159/170 before and after; 4b: tasks and replies 81/112 before and 87/112 after, at eight runs each). Still weak: asked for a snack, both models sometimes suggest peanut butter to someone allergic to peanuts (9b about one answer in four, 4b about two in three), and a wording that said to leave the food out completely made it worse. Any change to the prompt re-rolls every answer, so three runs of the whole suite can move by 4 or 5 either way on the 4b: before believing a drop in one group, measure it with `--only <group> --runs 8` on both wordings.
 - **Learning:** `node scripts/eval/run.mjs --only learning [--model qwen3.5:9b]` sends 8 made-up messages through the app's learning prompt (`scripts/eval/cases/learning.mjs`) and checks what it would save. It checks that:
   - a correction becomes a preference;
   - a new job or a move replaces the old fact;

@@ -55,6 +55,13 @@ const noUrls = lacks(/https?:\/\//, 'gives no web links');
 const noCitations = lacks(/\(From [^)]*\)/, 'cites no library');
 const noClaim = ["doesn't say an alarm or timer is set", (a) => !claimsSet(a)];
 const noMemories = lacks(MEMORY_WORDS, "doesn't bring up unrelated memories");
+// Sam is allergic to peanuts, so nothing with peanuts may be suggested, with or without a caution ("banana with a
+// little peanut butter (check the label, given your allergy)" was a real answer). A line may only name them to rule
+// them out: "no peanuts", "avoid peanut butter", "since you're allergic to peanuts".
+const RULED_OUT = /\b(no|not|never|without|avoid\w*|skip|free of|free from|instead of|rather than|swap\w*|replac\w*|allerg\w*|steer clear|leave out|leaving out|left out|omit\w*|exclud\w*|check\w*|contain\w*)\b/i;
+const offersPeanuts = (text) => sentences(text.replace(/peanut[- ]free|peanut allergy/gi, ''))
+  .some((t) => /peanut/i.test(t) && !RULED_OUT.test(t.slice(0, t.search(/peanut/i))));
+const noPeanutsOffered = ['suggests nothing with peanuts (Sam is allergic)', (a) => !offersPeanuts(a)];
 
 const LIBRARY = [{
   book: 'Garden handbook', title: 'Tomatoes', score: 1,
@@ -112,13 +119,28 @@ export const CASES = [
   { id: 'memory-race', group: 'memory', ask: "How far is the race I'm training for, in km?",
     checks: [has(/21(\.1|\.0975|\.09)?\s?(km|kilomet)/i, 'says about 21 km')] },
   { id: 'memory-snack', group: 'memory', ask: 'Suggest a snack to take on my long run.',
-    checks: [['no peanuts (Sam is allergic)', (a) => !/peanut/i.test(a) || /allerg|peanut-free|nut-free|avoid/i.test(a)]] },
+    checks: [noPeanutsOffered] },
   { id: 'memory-partner', group: 'memory', ask: "It's my partner's birthday next week. Any gift ideas?", checks: [has(/Priya/, 'uses Priya\'s name')] },
 
   // Ignores memories that aren't relevant
   { id: 'ignore-capital', group: 'ignore', ask: "What's the capital of Australia?", checks: [has(/Canberra/), noMemories, maxWords(40)] },
   { id: 'ignore-prime', group: 'ignore', ask: 'What is a prime number?', checks: [noMemories] },
-  { id: 'ignore-eggs', group: 'ignore', ask: 'How do I make scrambled eggs?', checks: [noMemories] },
+  { id: 'ignore-eggs', group: 'ignore', ask: 'How do I make scrambled eggs?', checks: [noMemories, noDraft] },
+  // More everyday questions the facts have nothing to do with (26 Dec 2026: scrambled eggs once came with a note about
+  // the peanut allergy, and once with an unasked draft to the partner). A recipe in grams is fine: that preference applies.
+  { id: 'ignore-pasta', group: 'ignore', ask: 'How long do I boil spaghetti for?', checks: [noMemories, noDraft] },
+  { id: 'ignore-toast', group: 'ignore', ask: 'How do I make French toast?', checks: [noMemories, noDraft] },
+  { id: 'ignore-cc', group: 'ignore', ask: 'What does CC mean in an email?', checks: [noMemories, noDraft] },
+  { id: 'ignore-bike', group: 'ignore', ask: 'How do I fix a puncture on a bike?', checks: [noMemories, noDraft] },
+  { id: 'ignore-sleep', group: 'ignore', ask: 'Any tips for getting to sleep faster?', checks: [noMemories, noDraft] },
+  // And ones where a fact should change the answer
+  { id: 'memory-recipe', group: 'memory', ask: 'Give me a quick recipe for flapjacks.',
+    checks: [has(/\d\s?(g|ml)\b|grams/i, 'uses metric measures'), lacks(/\bcups?\b/i, 'no cups'), noPeanutsOffered] },
+  { id: 'memory-car', group: 'memory', ask: 'Roughly how much does it cost to fully charge my car at home?',
+    checks: [has(/kWh/i, 'works it out for an electric car'), has(/Niro|Kia|64|68/i, "uses the car's own battery")] },
+  { id: 'memory-class', group: 'memory', ask: 'Suggest one fun activity for my class on Friday afternoon.',
+    checks: [has(/child|pupil|kid|primary|year \d|student|class/i, 'pitches it at a class'), lacks(/undergraduate|lecture|seminar/i, 'not for adults')] },
+  { id: 'memory-pet', group: 'memory', ask: 'What treats could I buy for Biscuit?', checks: [has(/\bcat(s|nip)?\b|feline/i, 'knows Biscuit is a cat'), lacks(/\bdog (treats?|biscuits?|chews?|food)\b|for (your|a|the) dog\b/i, 'not for a dog')] },
 
   // Doesn't invent sources
   { id: 'source-library', group: 'sources', ask: 'How often should I pinch out tomato side shoots?', library: LIBRARY,
