@@ -186,6 +186,130 @@ export interface TurnFound {
   // Messages from the phone they asked to have read for this message (`left`: older ones that didn't fit).
   messages?: { label: string; items: PhoneMessage[]; left: number } | null;
   stopQuestions?: boolean; // they asked to stop a "get to know me" chat: say that's fine, and ask nothing
+  limits?: FoodLimits | null; // what they can't eat or drink, when this message is about food (`foodLimits`)
+}
+
+/** What they can't eat or drink, for a message about food. `named`: the message itself names one of those foods. */
+export interface FoodLimits { facts: Memory[]; named: boolean }
+
+// A fact that says what someone can't or won't eat or drink.
+const FOOD_LIMIT = new RegExp('\\ballerg|\\bintoleran|\\bcoeliac|\\bceliac|\\banaphyla|\\b(vegetarian|vegan|pescatarian|halal|kosher|teetotal)\\b'
+  + '|\\b(gluten|dairy|lactose|nut|egg|wheat|soya?|sugar|meat|alcohol)[- ]free\\b'
+  + "|\\b(can't|cannot|can not|mustn't|must not|doesn't|does not|don't|do not|won't|will not|never|no longer) (eats?|drinks?)\\b"
+  + `|\\b(avoids?|cut out|cutting out|gave up|given up|off|can't have|cannot have|mustn't have) (eating |drinking )?(${'gluten|dairy|lactose|nuts|peanuts|meat|fish|eggs|wheat|sugar|alcohol|caffeine|pork|beef|shellfish|soya?'})\\b`, 'i');
+// A message about eating or drinking.
+const ABOUT_FOOD = new RegExp('\\b(eat|eats|eating|ate|food|foods|snacks?|meals?|recipes?|cook|cooks|cooking|bake|baking|breakfast|brunch|lunch(?:es|box)?|dinner|supper'
+  + '|dessert|pudding|picnic|menu|dish|dishes|ingredients?|shopping list|groceries|grocery|drinks?|takeaway|restaurant'
+  + '|starters?|buffet|barbecue|bbq|hungry|peckish|diet|meal ?prep|protein bars?|energy bars?)\\b', 'i');
+// Things to eat that a message may name without any of the words above. In small letters only: a cat called Biscuit
+// or Cookie isn't food.
+const DISHES = /\b(cakes?|biscuits?|cookies?|flapjacks?|brownies?|muffins?|pancakes?|curry|soup|salad|stew|stir[- ]fry|sauce|sandwich(?:es)?|smoothies?|porridge|granola)\b/;
+// Asking for something to be chosen or made, and things that are only ever asked for that way. "What time do people
+// eat dinner in Italy?" is about food but asks for none, and what they can't eat has no place in its answer.
+const CHOOSING = new RegExp("\\b(suggest\\w*|recommend\\w*|ideas?|options?|plan|plans|planning|make|making|cook\\w*|bake|baking|prepar\\w+|pack|packing|bring|order|pick|choose"
+  + "|give me|i need|i want|i fancy|i'd like|what (?:should|can|could|shall|do|would|might) (?:i|we)|what to|good|nice|quick|easy|healthy|tasty|best)\\b", 'i');
+const ASKED_FOR = /\b(recipes?|snacks?|meal ?plans?|meal ?prep|shopping list|toppings?|packed lunch(?:es)?|lunchbox(?:es)?)\b/i;
+const aboutFood = (text: string) => ASKED_FOR.test(text) || (CHOOSING.test(text) && (ABOUT_FOOD.test(text) || DISHES.test(text)));
+
+/**
+ * The facts about what they can't eat or drink (an allergy, an intolerance, a diet), when `message` asks for food. A
+ * short follow-up ("any others?") counts when the message `before` it was. They go with the message itself, last and
+ * in plain words: told only in the list of facts, a small model treats an allergy as a note to add ("banana with a
+ * little peanut butter (check the label, given your allergy)") rather than a limit on what it may suggest. And a fact
+ * that wasn't picked for a chat with many facts still arrives when it matters.
+ */
+export function foodLimits(message: string, memories: Memory[], before = ''): FoodLimits | null {
+  // An allergy to cats, pollen or penicillin is no limit on food.
+  const facts = memories.filter((m) => !m.until && FOOD_LIMIT.test(m.fact)
+    && !(limitWords(m.fact).length > 0 && limitWords(m.fact).every((w) => NOT_EATEN.test(w))));
+  if (!facts.length) return null;
+  // "Can I eat peanut butter?", "a peanut cake for my friend": the answer is about that food, so it isn't kept out,
+  // and the fact goes with the message whatever else it asks.
+  if (facts.some((m) => limitWords(m.fact).some((w) => wordIn(w).test(message)))) return { facts, named: true };
+  const followUp = !!before && message.trim().split(/\s+/).length <= 8 && aboutFood(before);
+  return aboutFood(message) || followUp ? { facts, named: false } : null;
+}
+
+const LIMIT_LISTS = [
+  /\b(?:allergic|allergy|allergies|intolerant|intolerance) (?:to|of) ([^.;:()]+)/i,
+  /\b(?:can't|cannot|can not|mustn't|must not|doesn't|does not|don't|do not|won't|will not|never|no longer) (?:eats?|drinks?|have) ([^.;:()]+)/i,
+  /\b(?:avoids?|cut out|cutting out|gave up|given up) (?:eating |drinking )?([^.;:()]+)/i,
+];
+const LIMIT_END = /\s(?:so|because|since|but|which|when|if|on|at|in|for|after|before|unless|as|due|these|this)\s.*$/i;
+const NOT_EATEN = /\b(pollen|dust|mite|penicillin|latex|bee|wasp|sting|grass|mould|hay|cat|dog|horse|animal|fur|hair|feather|nickel|antibiotic|aspirin|ibuprofen|perfume|smoke|plaster)\b/i;
+const NOT_A_FOOD = new Set('anything everything something it them that this these those things stuff food foods much'.split(' '));
+
+/** The foods a fact rules out, as words to look for in an answer: "allergic to peanuts and shellfish" gives peanut and shellfish. */
+export function limitWords(fact: string): string[] {
+  const out = new Set<string>();
+  const add = (item: string) => {
+    const words = item.toLowerCase().replace(/[^a-z' -]/g, ' ').trim().split(/\s+/)
+      .filter((w) => !/^(any|all|the|a|an|most|some|raw|cooked|eating|drinking|too|much|many|of|kinds?|types?|sorts?)$/.test(w)).slice(0, 2);
+    if (!words.length || !words[0]) return;
+    const last = words.length - 1;
+    words[last] = words[last].replace(/ies$/, 'y').replace(/(o|ch|sh|ss|x)es$/, '$1').replace(/([^s])s$/, '$1');
+    const word = words.join(' ');
+    if (word.length > 2 && !NOT_A_FOOD.has(word)) out.add(word);
+  };
+  for (const re of LIMIT_LISTS) {
+    const list = re.exec(fact)?.[1];
+    if (list) list.replace(LIMIT_END, '').split(/,|&|\/|\band\b|\bor\b/i).forEach(add);
+  }
+  const named = /\b([a-z-]+) (?:allergy|allergies|intolerance)\b/i.exec(fact)?.[1]; // "has a peanut allergy"
+  if (named && !/^(an?|the|food|severe|bad|mild|serious|known)$/i.test(named)) add(named);
+  return [...out];
+}
+
+/** Matches a food by its word, one or many: "peanut" finds peanuts and peanut butter, "nut" not nutrition. */
+function wordIn(word: string): RegExp {
+  const w = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/y$/, '(?:y|ies)');
+  return new RegExp(`\\b${w}(?:e?s)?\\b`, 'i');
+}
+
+// Words that say a food is being kept out, not offered: "no peanuts", "instead of peanut butter", "check it's free from nuts".
+const RULED_OUT = /\b(no|non|not|never|without|avoid\w*|skip\w*|free of|free from|instead of|rather than|in place of|swap\w*|replac\w*|allerg\w*|steer clear|leave out|leaving out|left out|omit\w*|exclud\w*|check\w*|contain\w*|traces?|safe)\b|n't\b/i;
+// And the same said after the food: "peanuts are out", "peanut-safe", "peanut cross-contamination", "peanuts aren't used".
+const RULED_OUT_AFTER = new RegExp("^(?: (?:butter|oil|sauce|products?))?(?:[- ](?:free|safe)\\b| (?:cross[- ]contamination|traces?|allerg\\w+|intoleran\\w+)\\b"
+  + "| (?:is|are|was|were) (?:out|off|not|unsafe|excluded|avoided|left out|removed)\\b| (?:isn't|aren't|is never|are never|removed|left out|omitted)\\b)", 'i');
+
+/**
+ * The foods `facts` rule out that `reply` still offers. A sentence may name one only to keep it out ("no peanuts",
+ * "peanut-free", "avoid peanut butter given your allergy"). Only foods a fact names can be found this way: "vegetarian"
+ * names none, so that is left to the model.
+ */
+export function limitsBroken(reply: string, facts: Memory[]): string[] {
+  const words = [...new Set(facts.flatMap((m) => limitWords(m.fact)))];
+  const sentences = reply.match(/[^.!?\n]+[.!?]*/g) ?? [];
+  return words.filter((word) => {
+    const found = wordIn(word);
+    const all = new RegExp(found.source, 'gi');
+    return sentences.some((sentence) => {
+      // Each time the sentence names the food, it must be to keep it out.
+      for (let m = all.exec(sentence); m; m = all.exec(sentence)) {
+        if (!RULED_OUT.test(sentence.slice(0, m.index)) && !RULED_OUT_AFTER.test(sentence.slice(m.index + m[0].length))) return true;
+      }
+      return false;
+    });
+  });
+}
+
+const listed = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+
+/** What the app says to have an answer written again without a food it shouldn't have offered. */
+export function limitsFix(name: string, offered: string[], facts: Memory[]): string {
+  const who = name || 'the user';
+  return `${foundBlock(name, [[
+    `The answer above includes ${listed(offered)}, which goes against what you know about ${who}:`,
+    ...facts.map((m) => `- ${m.fact}`),
+    'Write the whole answer again without that food or anything made from it, with something else in its place. ' +
+      "Give only the new answer: no apology, don't mention this change or why, and don't name that food at all.",
+  ]])}\n\nWrite that answer again.`;
+}
+
+/** What the app adds under an answer that still names such a food after being written again. */
+export function limitsNote(offered: string[], facts: Memory[]): string {
+  const why = facts.filter((m) => limitWords(m.fact).some((w) => offered.includes(w))).map((m) => m.fact.replace(/[.\s]+$/, ''));
+  return `\n\n**Careful:** this may include something you can't have. From your memory: ${why.join('; ')}.`;
 }
 
 /**
@@ -268,6 +392,18 @@ export function turnContext(name: string, found: TurnFound, now = new Date()): s
     parts.push([
       `${who} asked to stop the "get to know me" questions, so that chat is over. In one or two short sentences, say ` +
         "that's fine and thank them for what they shared. Don't ask anything, and don't suggest more questions.",
+    ]);
+  }
+  if (found.limits?.facts.length) {
+    // Last, so it's the line read just before the question.
+    parts.push([
+      `Limits on food and drink, from what you know about ${who}:`,
+      ...found.limits.facts.map((m) => `- ${m.fact}`),
+      found.limits.named
+        ? 'Their message names one of these foods: answer what they ask, and say plainly where it goes against this.'
+        : 'Everything you suggest, choose or put in a recipe must fit this. Leave out any food it rules out and anything ' +
+          "made from it, and pick something else in its place: don't offer it as an option, not even with a warning. " +
+          "If nothing in your answer would have gone against it, don't mention it.",
     ]);
   }
   return parts.length ? foundBlock(name, parts) : '';

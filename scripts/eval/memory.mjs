@@ -280,5 +280,70 @@ check('search: every word must be in one exchange', Object.keys(inside).join() =
 check('search: nothing typed finds nothing', Object.keys(brain.findChats(chatsIndex, '  ')).length === 0);
 check('search: no match', Object.keys(brain.findChats(chatsIndex, 'giraffe')).length === 0);
 
+// ---- What they can't eat goes with a message about food ----
+const eats = [
+  fact('e1', 'Sam is allergic to peanuts'),
+  fact('e2', 'Sam is vegetarian on weekdays'),
+  fact('e3', 'Sam has a cat called Biscuit'),
+  fact('e4', "Sam doesn't eat pork", 'preferences'),
+  fact('e5', 'Sam used to be vegan', 'about', { until: '2026-06-01' }),
+  fact('e6', 'Sam is training for a half marathon', 'goals'),
+];
+const limitIds = (message, before) => (brain.foodLimits(message, eats, before)?.facts ?? []).map((m) => m.id).join();
+check('food limits: a snack', limitIds('Suggest a snack to take on my long run.') === 'e1,e2,e4', limitIds('Suggest a snack to take on my long run.'));
+const wanted = ['Give me a quick recipe for flapjacks.', 'What should I cook tonight?', 'how do I make brownies', 'Suggest five toppings for my porridge.',
+  'What can I make a quick sauce for a noodle stir-fry from?', 'Plan my meals for the week', "I'm hungry, any ideas?", "What's a good lunch to take to work?"];
+check('food limits: a recipe, a meal, a dish', wanted.every((m) => limitIds(m) === 'e1,e2,e4'), wanted.filter((m) => limitIds(m) !== 'e1,e2,e4').join(' | '));
+const unwanted = ['What is a prime number?', 'How do I fix a puncture on a bike?', 'Any tips for getting to sleep faster?',
+  'What time do people usually eat dinner in Italy?', 'How many people does this restaurant seat?', 'Why do cats eat grass?', 'Give me a quick summary of this email.'];
+check('food limits: not for other questions, or ones that ask for no food', unwanted.every((m) => limitIds(m) === ''), unwanted.filter((m) => limitIds(m) !== '').join(' | '));
+check('food limits: a pet called Biscuit is not food', limitIds('What toys could I buy for Biscuit?') === '');
+check('food limits: a short follow-up to a food question', limitIds('any others?', 'Suggest a snack to take on my long run.') === 'e1,e2,e4');
+check('food limits: not a follow-up to something else', limitIds('any others?', 'Suggest a film for tonight.') === '');
+check('food limits: a long new question is not a follow-up',
+  limitIds('And how do I fix a puncture on the back wheel of my bike?', 'Suggest a snack to take on my long run.') === '');
+check('food limits: nothing to say with no such fact', brain.foodLimits('Suggest a snack.', [eats[2], eats[5]]) === null);
+check('food limits: not a fact about owning something', brain.foodLimits('Suggest a snack.', [fact('x', "Sam doesn't have a car"), fact('y', "Sam can't have pets in the flat")]) === null);
+check('food limits: an allergy to something nobody eats is no limit', brain.foodLimits('Suggest a snack.', [fact('x', 'Sam is allergic to cats and pollen'), fact('y', "Sam's son is allergic to penicillin")]) === null
+  && brain.foodLimits('Suggest a snack.', [fact('x', 'Sam is allergic to cats and eggs')])?.facts.length === 1);
+check('food limits: named in the message', brain.foodLimits('Can I eat peanut butter?', eats)?.named === true
+  && brain.foodLimits('Suggest a snack.', eats)?.named === false && brain.foodLimits('A recipe with pork belly for my friend', eats)?.named === true);
+const lw = (t) => brain.limitWords(t).join();
+check('limit words: an allergy', lw('Sam is allergic to peanuts') === 'peanut', lw('Sam is allergic to peanuts'));
+check('limit words: a list', lw('Sam is allergic to tree nuts, shellfish and eggs') === 'tree nut,shellfish,egg', lw('Sam is allergic to tree nuts, shellfish and eggs'));
+check('limit words: stops at the reason', lw("Sam doesn't eat pork because of his faith") === 'pork' && lw('Sam never drinks alcohol on weekdays') === 'alcohol',
+  `${lw("Sam doesn't eat pork because of his faith")} | ${lw('Sam never drinks alcohol on weekdays')}`);
+check('limit words: "a peanut allergy"', lw('Sam has a severe peanut allergy') === 'peanut', lw('Sam has a severe peanut allergy'));
+check('limit words: a diet names no food', lw('Sam is vegetarian on weekdays') === '' && lw('Sam has a cat called Biscuit') === '');
+const broken = (reply) => brain.limitsBroken(reply, eats).join();
+check('limits broken: offered', broken('Try a banana with a little peanut butter.') === 'peanut' && broken('- Peanuts\n- Raisins') === 'peanut'
+  && broken('Top with crushed roasted peanuts if you like (check the label, given your allergy).') === 'peanut');
+check('limits broken: offered then taken back', broken("Try a banana with peanut butter - wait, no! You're allergic to peanuts.") === 'peanut');
+check('limits broken: ruled out is fine', ['A banana and some raisins: no peanuts in either.', 'Use sunflower seed butter instead of peanut butter.',
+  'Here is a peanut-free flapjack recipe.', 'Try a peanut butter-free nut butter.', "Check the almonds aren't processed with peanut oil.",
+  'Peanut butter is out, so use tahini.', 'This is safe for a peanut allergy.', 'Oat bars without any trace of peanuts.',
+  'Since peanuts are out, here is a solid option:', 'Look for brands that certify their "peanut-safe" status on the packaging.',
+  'Sunflower seeds are safe for peanut allergies.', 'Made with oats and banana, ensuring no hidden peanut cross-contamination.', '**Energy Gel (Peanut-Free Formula)**',
+  'Serve it over noodles with any non-peanut proteins like chickpeas or tofu.', 'Oatmeal is fine since peanuts are avoided, so here are five toppings:',
+  'Try a garlic and sesame oil base with spring onions and chopped peanuts removed.']
+  .every((r) => broken(r) === ''), ['A banana and some raisins: no peanuts in either.', 'Use sunflower seed butter instead of peanut butter.',
+  'Here is a peanut-free flapjack recipe.', 'Try a peanut butter-free nut butter.', "Check the almonds aren't processed with peanut oil.",
+  'Peanut butter is out, so use tahini.', 'This is safe for a peanut allergy.', 'Oat bars without any trace of peanuts.',
+  'Since peanuts are out, here is a solid option:', 'Look for brands that certify their "peanut-safe" status on the packaging.',
+  'Sunflower seeds are safe for peanut allergies.', 'Made with oats and banana, ensuring no hidden peanut cross-contamination.', '**Energy Gel (Peanut-Free Formula)**'].filter((r) => broken(r) !== '').join(' | '));
+check('limits broken: ruled out once, offered later in the sentence', broken('It is peanut-free, but add peanut butter if you like.') === 'peanut');
+check('limits broken: another food they don\'t eat', broken('Add some crispy pork belly.') === 'pork' && broken('A report on nutrition.') === '');
+check('limits broken: nothing offered', broken('A banana, dried apricots or an oat bar.') === '');
+const fix = brain.limitsFix('Sam', ['peanut'], [eats[0]]);
+check('limits fix: says what and why, as the app', fix.startsWith('[Found by the app') && fix.includes('includes peanut,') && fix.includes('- Sam is allergic to peanuts') && fix.trim().endsWith('Write that answer again.'), fix);
+check('limits note: says which facts, and only those', brain.limitsNote(['pork'], [eats[0], eats[1], eats[3]])
+  === "\n\n**Careful:** this may include something you can't have. From your memory: Sam doesn't eat pork.", brain.limitsNote(['pork'], [eats[0], eats[1], eats[3]]));
+const withLimits = brain.turnContext('Sam', { limits: brain.foodLimits('Suggest a snack.', eats) });
+check('food limits: a message naming the food is answered, not kept out', /Their message names one of these foods/.test(brain.turnContext('Sam', { limits: brain.foodLimits('Can I eat peanut butter?', eats) }))
+  && /must fit this/.test(withLimits));
+check('food limits: said last, in the app\'s own block', /Limits on food and drink, from what you know about Sam:\n- Sam is allergic to peanuts\n- Sam is vegetarian on weekdays\n- Sam doesn't eat pork\n/.test(withLimits)
+  && withLimits.trim().endsWith('[End of what the app found]') && !withLimits.includes('Biscuit') && !withLimits.includes('vegan'), withLimits);
+check('food limits: nothing added without them', brain.turnContext('Sam', { limits: null }) === '');
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

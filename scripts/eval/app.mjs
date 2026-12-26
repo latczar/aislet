@@ -14,10 +14,25 @@ const HISTORY = 20; // messages of the current chat the model sees, as in src/st
  * at the chat's first message, here the case's question), then the history, then the latest message with what the
  * app adds to it (notes, library passages, web results, how to set alarms).
  */
+/** Answers written again because they offered a food the person can't have (see `afterReply`). */
+export const rewrites = [];
+
 /** As src/store.tsx does after a reply: a card asked for with a reply but missing is asked for alone, and events go
  * on the day the ask named. */
-export async function afterReply(c, answer, chat) {
+export async function afterReply(c, answer, chat, messages = []) {
   const recentAsks = (c.history ?? []).filter((m) => m.role === 'user').slice(-2).map((m) => m.content);
+  // An answer that offers a food they can't have is written again without it, once (`rewrites` counts them).
+  const limits = c.mode === 'interview' ? null : brain.foodLimits(c.ask, (c.memories ?? MEMORIES).filter((m) => !m.until), recentAsks[recentAsks.length - 1]);
+  const offered = limits && !limits.named ? brain.limitsBroken(answer, limits.facts) : [];
+  if (offered.length) {
+    rewrites.push({ id: c.id, offered, first: answer });
+    let again = '';
+    await chat([...messages, { role: 'assistant', content: answer }, { role: 'user', content: brain.limitsFix((c.settings ?? SETTINGS).name ?? SETTINGS.name, offered, limits.facts) }],
+      (token) => { again += token; }, brain.MAX_TOKENS[c.settings?.length ?? SETTINGS.length]);
+    answer = brain.stripThinking(again).trim() || answer;
+    const still = brain.limitsBroken(answer, limits.facts);
+    if (still.length) answer += brain.limitsNote(still, limits.facts);
+  }
   const wanted = c.actions === 'auto' ? actionsFor(c.ask, recentAsks) : c.actions;
   if (deviceActions.missingCard(wanted, answer)) {
     let line = '';
@@ -46,6 +61,7 @@ export function buildMessages(c, memories = c.memories ?? MEMORIES) {
   const system = { role: 'system', content: c.mode === 'interview' ? `${prompt}\n\n${brain.interviewPrompt(settings.name)}` : prompt };
   // actions: 'auto' decides as the phone does (src/store.tsx), from this message and the two asks before it.
   const actions = c.actions === 'auto' ? actionsFor(c.ask, recentAsks) : c.actions;
-  const added = brain.turnContext(settings.name, { notes: c.notes, library: c.library, reading: c.reading, web, actions, memories: extra, stopQuestions: stopping, messages: c.texts });
+  const limits = c.mode === 'interview' ? null : brain.foodLimits(c.ask, current, recentAsks[recentAsks.length - 1]);
+  const added = brain.turnContext(settings.name, { notes: c.notes, library: c.library, reading: c.reading, web, actions, memories: extra, stopQuestions: stopping, messages: c.texts, limits });
   return [system, ...history.slice(-HISTORY), { role: 'user', content: added ? `${added}\n\n${c.ask}` : c.ask }];
 }

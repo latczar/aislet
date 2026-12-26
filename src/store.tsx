@@ -3,7 +3,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, Platform } from 'react-native';
 import {
   type ChatIndex, type LearntFact, type PhoneMessage, MAX_TOKENS, MEMORY_LIMIT, type PastRecall, SAME_THING, type TidyChange,
-  asDraft, chunkText, cleanFact, fitMessages, compressBatches, compressMessages, conversationLearnMessages, indexChat, interviewPrompt, isGreeting, keywordScore, learnMessages, moreMemories, parseCompress, parseFacts, parseTidy, stopsQuestions,
+  asDraft, chunkText, cleanFact, fitMessages, foodLimits, limitsBroken, limitsFix, limitsNote, compressBatches, compressMessages, conversationLearnMessages, indexChat, interviewPrompt, isGreeting, keywordScore, learnMessages, moreMemories, parseCompress, parseFacts, parseTidy, stopsQuestions,
   pastFacts, recallsPast, relevantMemories, searchPast, similarity, stripThinking, systemPrompt, tidyGroups, tidyMessages, titleFrom, turnContext, withoutClosingQuestion, worthLearning,
 } from './brain';
 import { type NotificationAnswer, configureQuestions, questionSupported, takeAnswers, takeAsked } from './dailyQuestion';
@@ -242,6 +242,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const chatsRef = useRef(chats);
   chatsRef.current = chats;
   const busyRef = useRef(false);
+  const stoppedRef = useRef(false); // Stop was pressed during this reply: nothing more is asked of the model for it
   const hubRef = useRef(hub);
   hubRef.current = hub;
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1107,6 +1108,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const stopping = base.mode === 'interview' && stopsQuestions(userMsg.display ?? userMsg.content);
     if (stopping) base = { ...base, mode: undefined };
     busyRef.current = true;
+    stoppedRef.current = false;
     setBusy(true);
     setError(null);
     const answerAt = base.messages.length + 1;
@@ -1206,7 +1208,9 @@ ${interviewPrompt(s.name)}` : prompt };
       // What the app found for this message (a look back, notes, libraries, the web, facts, how to set alarms) goes
       // with it, never in the chat that's saved. It's kept with the message while the chat stays open, so later
       // prompts begin exactly as this one did and only what's new is read.
-      const added = turnContext(s.name, { past, notes: hits, library, reading: !!opts?.library && opts.reading, web, actions, memories: extra, stopQuestions: stopping, messages: texts });
+      // What they can't eat goes with any message about food, whether or not that fact was picked for this chat.
+      const limits = base.mode === 'interview' ? null : foodLimits(asked, current, recentAsks[recentAsks.length - 1]);
+      const added = turnContext(s.name, { past, notes: hits, library, reading: !!opts?.library && opts.reading, web, actions, memories: extra, stopQuestions: stopping, messages: texts, limits });
       const at = base.messages.length;
       for (const k of [...ps.added.keys()]) if (k >= at) ps.added.delete(k); // answered again: those messages are gone
       if (added) ps.added.set(at, { for: userMsg.content, text: added });
@@ -1249,6 +1253,28 @@ ${interviewPrompt(s.name)}` : prompt };
         }
       }
       if (actions) answer = eventsOnDayAsked(answer, userMsg.display ?? userMsg.content);
+      // Told what they can't eat, a small model still offers it now and then ("…with a little peanut butter"). Such an
+      // answer is written again without it, once; if that one names it too, the app says so under the answer.
+      const offered = limits && !limits.named && !stoppedRef.current ? limitsBroken(stripThinking(answer), limits.facts) : [];
+      if (limits && offered.length) {
+        const first = stripThinking(answer).trim();
+        let again = '';
+        try {
+          await active.chat(
+            [sys, ...history, withAdded(userMsg, at), { role: 'assistant', content: first }, { role: 'user', content: limitsFix(s.name, offered, limits.facts) }],
+            s.modelId, (token) => {
+              again += token;
+              answer = again; // the new answer takes the first one's place as it's written
+              drawTimer ??= setTimeout(draw, 66);
+            }, MAX_TOKENS[s.length] ?? 1024,
+          );
+        } catch {
+          // the first answer stands, with the app's note under it
+        }
+        answer = stripThinking(again).trim() || first;
+        const still = limitsBroken(answer, limits.facts);
+        if (still.length) answer += limitsNote(still, limits.facts);
+      }
     } catch (e) {
       setError((e as Error).message || 'Something went wrong.');
       refreshStatus();
@@ -1560,7 +1586,10 @@ ${interviewPrompt(s.name)}` : prompt };
     };
   }, [loaded, catchUpQuestions]);
 
-  const stop = useCallback(() => engineRef.current.stop(), []);
+  const stop = useCallback(() => {
+    stoppedRef.current = true;
+    engineRef.current.stop();
+  }, []);
   const clearError = useCallback(() => setError(null), []);
 
   // ---- Moving memory and notes by file (when the laptop isn't reachable) ----

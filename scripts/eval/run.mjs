@@ -137,7 +137,7 @@ async function main() {
       answer = brain.stripThinking(answer).trim();
       // As the app does: an email or message asked for, written without its draft block, is put in one.
       if (!c.build && !c.json && c.mode !== 'interview') answer = brain.asDraft(c.ask, answer);
-      if (!c.build && !c.json) answer = await app.afterReply(c, answer, (msgs, onToken) => engine.chat(msgs, undefined, onToken, 160));
+      if (!c.build && !c.json) answer = await app.afterReply(c, answer, (msgs, onToken, max = 160) => engine.chat(msgs, undefined, onToken, max), messages);
       // As the app does when asked to stop a "get to know me" chat.
       if (!c.build && c.mode === 'interview' && brain.stopsQuestions(c.ask)) answer = brain.withoutClosingQuestion(answer);
       const verdict = judge(c, answer);
@@ -164,9 +164,11 @@ async function main() {
     score: `${passedRuns}/${totalRuns}`, percent: Math.round((100 * passedRuns) / totalRuns),
     checks: `${allChecks.filter((k) => k.ok).length}/${allChecks.length}`,
     groups,
+    rewrites: app.rewrites, // answers written again because they offered a food the person can't have
   };
   console.log(`\n${model}: ${summary.score} cases passed (${summary.percent}%), ${summary.checks} checks`);
   for (const [g, v] of Object.entries(groups)) console.log(`  ${g.padEnd(16)} ${v.passed}/${v.total}`);
+  if (app.rewrites.length) console.log(`  written again for a food limit: ${app.rewrites.length} (${[...new Set(app.rewrites.map((w) => w.id))].join(', ')})`);
   if (opt.out) {
     mkdirSync(dirname(opt.out), { recursive: true });
     writeFileSync(opt.out, JSON.stringify({ summary, results }, null, 2));

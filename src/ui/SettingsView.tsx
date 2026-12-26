@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import {
-  Avatar, Button, Chip, Divider, Icon, IconButton, List, Menu, ProgressBar, RadioButton, SegmentedButtons, Snackbar, Switch, Text, TouchableRipple, useTheme,
+  Avatar, Button, Chip, Divider, Icon, IconButton, List, Menu, ProgressBar, RadioButton, SegmentedButtons, Snackbar, Switch, Text, useTheme,
 } from 'react-native-paper';
 import { PageTitle } from './PageTitle';
 import { type BackupStatus, backUp, backupStatus, backupSupported, openBackup, pickBackupFile, setUpBackups, turnOffBackups } from '../backup';
@@ -14,6 +14,7 @@ import { cleanCode, isPairingCode } from '../link';
 import { makePairLink } from '../pairLink';
 import { useStore } from '../store';
 import type { Accel, AnswerLength, Appearance, Performance } from '../types';
+import { tap } from './actions';
 import { useBackCloses } from './back';
 import { Field } from './Field';
 import { deviceLanguage, languageName } from './languages';
@@ -23,6 +24,7 @@ import { cancelDownload, startDownload, useDownload } from './downloads';
 import { PairQr } from './PairQr';
 import { ScanPair } from './ScanPair';
 import { FeatureCard, Pill, SectionLabel } from './libraryBits';
+import { Appear } from './motion';
 import { Card, Lead, Row, RowIcon } from './rows';
 import { SHORTCUTS } from './shortcuts';
 import { FONT, SPACE, STATUS_COLOURS } from './theme';
@@ -33,45 +35,16 @@ import { MESSAGES_FOOTER, MessagesSettings } from './MessagesSettings';
 import { questionSupported } from '../dailyQuestion';
 import { QuestionRows } from './QuestionRows';
 
-/**
- * One group of settings. A group that can be closed (`onToggle`) shows as a single row saying what's inside until it
- * is opened, so the page opens short and you open the group you came for.
- */
-function Section({ title, children, footer, icon, summary, open = true, onToggle }: {
-  title: string; children: React.ReactNode; footer?: string;
-  icon?: string; summary?: string; open?: boolean; onToggle?: () => void;
-}) {
+/** A card on one of Settings' pages, with a small label above it and a line of explanation under it when it needs them. */
+function Section({ title, children, footer }: { title?: string; children: React.ReactNode; footer?: string }) {
   const theme = useTheme();
-  if (!open) {
-    return (
-      <Card>
-        <Row
-          title={title}
-          description={summary}
-          descriptionNumberOfLines={1}
-          left={(p) => <RowIcon {...p} icon={icon ?? 'cog-outline'} />}
-          right={(p) => <View style={p.style}><Icon source="chevron-down" size={22} color={theme.colors.onSurfaceVariant} /></View>}
-          onPress={onToggle}
-        />
-      </Card>
-    );
-  }
   return (
     <View style={styles.section}>
-      {onToggle ? (
-        <TouchableRipple onPress={onToggle} borderless style={styles.sectionHead} accessibilityRole="button" accessibilityState={{ expanded: true }}>
-          <View style={styles.sectionHeadInner}>
-            <Text variant="labelLarge" style={[styles.flex, styles.sectionText, { color: theme.colors.onSurfaceVariant }]}>{title}</Text>
-            <Icon source="chevron-up" size={20} color={theme.colors.onSurfaceVariant} />
-          </View>
-        </TouchableRipple>
-      ) : (
-        <SectionLabel>{title}</SectionLabel>
-      )}
+      {!!title && <SectionLabel>{title}</SectionLabel>}
       <Card>
         {children}
       </Card>
-      {footer && <Text variant="bodySmall" style={[styles.footer, { color: theme.colors.onSurfaceVariant }]}>{footer}</Text>}
+      {!!footer && <Text variant="bodySmall" style={[styles.footer, { color: theme.colors.onSurfaceVariant }]}>{footer}</Text>}
     </View>
   );
 }
@@ -435,12 +408,8 @@ function ConnectLaptop() {
             </Button>
           )}
         />
-        {!hub.connected && (
-          <>
-            <Divider />
-            <LaptopAddress />
-          </>
-        )}
+        <Divider />
+        <LaptopAddress />
         <Divider />
         <Row
           title="Use the laptop's AI at home"
@@ -802,40 +771,43 @@ function Privacy() {
   );
 }
 
-export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpenLibrary?: () => void }) {
+/** The pages Settings is split into. The names are used in help text across the app ("Settings → Home"). */
+type PageKey = 'You' | 'AI' | 'Memory' | 'Home' | 'Libraries' | 'Messages' | 'Appearance' | 'Keyboard shortcuts' | 'Your data' | 'Privacy';
+
+/**
+ * Settings opens as a short list of places, each a row saying what's inside; a tap opens that place as its own page,
+ * with a back arrow. So the first thing you see is nine choices rather than every switch the app has.
+ */
+export function SettingsView({ inBar, onOpenLibrary, home }: {
+  inBar?: boolean; onOpenLibrary?: () => void;
+  home?: number; // changes when Settings is chosen in the menu again: go back to the list
+}) {
   const theme = useTheme();
   const { settings, updateSettings, status, refreshStatus, exportData, importData, clearChats, archiveChats, chats, memories, notes, hub, libraries } = useStore();
   const [allModels, setAllModels] = useState(false);
-  // Most groups start closed, so the page opens short: tap one to open it, or open them all at once.
-  const [all, setAll] = useState(false);
-  const [opened, setOpened] = useState<string[]>([]);
-  const group = (title: string) => ({
-    title,
-    open: all || opened.includes(title),
-    // With every group open the page is one long list, as it always was: there the headings don't close.
-    onToggle: all ? undefined : () => {
-      // Closing a group takes its text boxes away without their noticing: save what was typed in them first.
-      if (name.trim() !== settings.name || instructions.trim() !== settings.instructions) {
-        updateSettings({ name: name.trim(), instructions: instructions.trim() });
-      }
-      setOpened((o) => (o.includes(title) ? o.filter((t) => t !== title) : [...o, title]));
-    },
-  });
-  const aiMore = all || opened.includes('AI'); // the models and the add-ons, in the AI group
-  const chosenModel = engine.models?.chatModels().find((m) => m.id === settings.modelId);
-  // The phone's own model shows on the short page only while it still has to be downloaded.
-  const showModels = aiMore || !chosenModel?.downloaded;
+  const [page, setPage] = useState<PageKey | null>(null);
   const [name, setName] = useState(settings.name);
   const [instructions, setInstructions] = useState(settings.instructions);
-  // Leaving Settings (Back, or the menu) while typing doesn't blur the box, so save what was typed on the way out.
+  // Leaving a page (the arrow, Back, or the menu) while typing doesn't blur the box, so save what was typed on the way out.
   const typed = useRef({ name, instructions, settings });
   typed.current = { name, instructions, settings };
-  useEffect(() => () => {
+  const saveTyped = useCallback(() => {
     const t = typed.current;
     if (t.name.trim() !== t.settings.name || t.instructions.trim() !== t.settings.instructions) {
       updateSettings({ name: t.name.trim(), instructions: t.instructions.trim() });
     }
   }, [updateSettings]);
+  useEffect(() => saveTyped, [saveTyped]);
+  const seen = useRef(false); // a page has been opened: the list then comes back from the left rather than just being there
+  const open = (key: PageKey) => { tap(); seen.current = true; setPage(key); };
+  const close = useCallback(() => { saveTyped(); setPage(null); }, [saveTyped]);
+  useBackCloses(!!page, close);
+  const lastHome = useRef(home);
+  useEffect(() => {
+    if (home === lastHome.current) return;
+    lastHome.current = home;
+    close();
+  }, [home, close]);
   const [toast, setToast] = useState<string | null>(null);
   const [, setTick] = useState(0);
   const changed = () => {
@@ -843,32 +815,37 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
     refreshStatus();
   };
   const initials = (settings.name || '?').trim().slice(0, 1).toUpperCase();
+  const phone = Platform.OS !== 'web';
+  const length = ({ short: 'Short', balanced: 'Balanced', detailed: 'Detailed' } as const)[settings.length];
+  const chosenModel = engine.models?.chatModels().find((m) => m.id === settings.modelId);
+  const paired = !!settings.hubUrl && !!settings.hubKey;
 
-  return (
-    <View style={styles.flex}>
-      <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-        <PageTitle inBar={inBar}>Settings</PageTitle>
-        {/* The one thing worth knowing before anything else here: which AI answers, and whether it's ready. */}
-        <FeatureCard
-          icon={engine.where === 'laptop' ? 'laptop' : 'cellphone'}
-          title={status?.label ?? 'Checking…'}
-          about={(status?.ready ? `Ready${status.model ? ` · ${status.model}` : ''}. Works with no internet.` : status?.problem) ?? ''}
-          corner={(
-            <View style={styles.state}>
-              <View style={[styles.statusDot, { backgroundColor: !status || status.starting ? STATUS_COLOURS.checking : status.ready ? STATUS_COLOURS.ready : STATUS_COLOURS.problem }]} />
-            </View>
-          )}
-        >
-          <Pill icon="refresh" label="Check" outline onPress={refreshStatus} />
-        </FeatureCard>
-        <Button
-          mode="text" compact icon={all ? 'unfold-less-horizontal' : 'unfold-more-horizontal'} style={styles.openAll}
-          onPress={() => { setAll((a) => !a); setOpened([]); }}
-        >
-          {all ? 'Close all sections' : 'Open all sections'}
-        </Button>
+  // What each place holds, in a line, for its row in the list.
+  const places: { label?: string; rows: { key: PageKey; icon: string; about: string }[] }[] = [
+    { rows: [
+      { key: 'You', icon: 'account-outline', about: `${settings.name.trim() || 'Add your name'} · ${length} answers` },
+      { key: 'AI', icon: 'creation-outline', about: [status?.model ?? chosenModel?.name, settings.webSearch ? 'web search on' : 'web search off'].filter(Boolean).join(' · ') },
+      { key: 'Memory', icon: 'brain', about: settings.learn ? 'Learning from your chats' : 'Not learning from your chats' },
+    ] },
+    { label: phone ? 'What it can use' : 'Your devices and files', rows: [
+      { key: 'Home', icon: phone ? 'laptop' : 'cellphone-link', about: !phone ? 'Pair your phone with this laptop'
+        : hub.connected ? 'Connected to your laptop' : paired ? 'Paired, but your laptop is out of reach' : 'Sync with your laptop on home Wi-Fi' },
+      ...(libraries.supported ? [{ key: 'Libraries' as const, icon: 'bookshelf', about: libraries.books.length
+        ? `${libraries.books.length.toLocaleString('en-GB')} ${libraries.books.length === 1 ? 'file' : 'files'} to answer from` : 'Your own files and offline articles' }] : []),
+      ...(messagesSupported ? [{ key: 'Messages' as const, icon: 'message-processing-outline', about: 'Let Aislet read the chat messages you ask about' }] : []),
+    ] },
+    { label: 'The app', rows: [
+      { key: 'Appearance', icon: 'palette-outline', about: ({ light: 'Light', dark: 'Dark', system: phone ? 'Match phone' : 'Match system' } as const)[settings.appearance] },
+      ...(!phone ? [{ key: 'Keyboard shortcuts' as const, icon: 'keyboard-outline', about: 'Keys for the things you do most' }] : []),
+      { key: 'Your data', icon: 'database-outline', about: `${backupSupported ? 'Backups, export' : 'Export'}, import and deleting chats` },
+      { key: 'Privacy', icon: 'shield-lock-outline', about: 'What stays on your device' },
+    ] },
+  ];
 
-        <Section {...group('You')} icon="account-outline" summary={name.trim() || 'Add your name'}>
+  const pages: Record<PageKey, () => React.ReactNode> = {
+    You: () => (
+      <>
+        <Card>
           <View style={styles.profile}>
             <Avatar.Text size={48} label={initials} style={{ backgroundColor: theme.colors.primaryContainer }} color={theme.colors.onPrimaryContainer} />
             <Field
@@ -882,82 +859,8 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
               dense
             />
           </View>
-        </Section>
-
-        <Section title="AI">
-          <Row
-            title="Search the web"
-            description={!settings.webSearch
-              ? 'Off: answers come from the AI, your notes and your libraries only.'
-              : aiMore
-                ? 'For questions that need current information, or when you tap the globe. Only the search words go to DuckDuckGo.'
-                : 'On. Only the search words go to DuckDuckGo.'}
-            left={(p) => <RowIcon {...p} icon="web" />}
-            right={(p) => <Switch style={p.style} value={settings.webSearch} onValueChange={(v) => updateSettings({ webSearch: v })} />}
-          />
-          {engine.models && (
-            <>
-              {showModels && (
-              <>
-              <Divider />
-              <RadioButton.Group value={settings.modelId} onValueChange={(id) => updateSettings({ modelId: id })}>
-                {/* The model that suits this phone (listed first) and any you have; the rest wait behind "Other models".
-                    Models no longer offered show only while they're on the phone. */}
-                {shownModels(engine.models, settings.modelId, allModels)
-                  .map((m) => (
-                    <ModelRow
-                      key={m.id} model={m} selected={settings.modelId === m.id} onSelect={() => updateSettings({ modelId: m.id })} onChanged={changed}
-                      replaces={[
-                        ...engine.models!.chatModels().filter((o) => o.downloaded && o.id !== m.id),
-                        ...[engine.models!.visionModel()].filter((v) => v.downloaded && v.forModel && v.forModel !== m.id),
-                      ]}
-                    />
-                  ))}
-              </RadioButton.Group>
-              </>
-              )}
-              {aiMore && !allModels && shownModels(engine.models, settings.modelId, true).length > shownModels(engine.models, settings.modelId, false).length && (
-                <>
-                  <Divider />
-                  <Row
-                    title="Other models"
-                    description="Smaller or older models, if this one doesn't suit your phone. Getting one replaces the current model."
-                    left={(p) => <RowIcon {...p} icon="view-list-outline" />}
-                    right={(p) => <List.Icon {...p} icon="chevron-down" />}
-                    onPress={() => setAllModels(true)}
-                  />
-                </>
-              )}
-              {aiMore ? (
-                <>
-                  <Divider />
-                  <ModelRow model={engine.models.searchModel()} onChanged={changed} />
-                  <Divider />
-                  <ModelRow model={engine.models.visionModel()} onChanged={changed} icon="image-search-outline" />
-                </>
-              ) : (
-                <>
-                  <Divider />
-                  <Row
-                    title="Models and add-ons"
-                    description={[showModels ? 'Other models' : chosenModel?.name, 'notes search', 'photo understanding'].filter(Boolean).join(' · ')}
-                    descriptionNumberOfLines={1}
-                    left={(p) => <RowIcon {...p} icon="puzzle-outline" />}
-                    right={(p) => <List.Icon {...p} icon="chevron-down" />}
-                    onPress={() => setOpened((o) => [...o, 'AI'])}
-                  />
-                </>
-              )}
-            </>
-          )}
-        </Section>
-
-        <Section
-          {...group('How it answers')}
-          icon="message-text-outline"
-          summary={`${({ short: 'Short', balanced: 'Balanced', detailed: 'Detailed' } as const)[settings.length]} answers${settings.instructions ? ', with your own instructions' : ''}`}
-          footer="Instructions apply to every chat, on top of what it remembers about you."
-        >
+        </Card>
+        <Section title="How it answers" footer="Instructions apply to every chat, on top of what it remembers about you.">
           <View style={styles.pad}>
             <Text variant="labelLarge" style={styles.label}>Answer length</Text>
             <SegmentedButtons
@@ -981,38 +884,161 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
             />
           </View>
         </Section>
-
-        <Section
-          {...group('Home')}
-          icon={Platform.OS === 'web' ? 'cellphone-link' : 'laptop'}
-          summary={Platform.OS === 'web'
-            ? 'Pair your phone with this laptop'
-            : hub.connected ? 'Connected to your laptop'
-              : settings.hubUrl && settings.hubKey ? 'Paired, but your laptop is out of reach' : 'Sync with your laptop on home Wi-Fi'}
-          footer={Platform.OS === 'web'
-            ? 'Your phone syncs chats, memory and notes with this laptop over home Wi-Fi, and can use its bigger AI.'
-            : 'At home, chats, memory and notes sync with your laptop, and the phone can use its bigger AI. Photos stay on the phone.'}
-        >
-          {Platform.OS === 'web' ? <PairPhone /> : <ConnectLaptop />}
-        </Section>
-
-        {libraries.supported && (
+        {voiceSupported && (
           <Section
-            {...group('Libraries')}
-            icon="bookshelf"
-            summary={libraries.books.length
-              ? `${libraries.books.length} ${libraries.books.length === 1 ? 'file' : 'files'} to answer from`
-              : 'Your own files and offline articles'}
-            footer={`When a library is used, the answer says which file or article it came from. Aislet only reads your own files: it never changes, moves or deletes them.${Platform.OS === 'web' ? '' : ' Adding a file on the Library page puts a copy in the library folder.'}`}>
-            <Libraries onToast={setToast} onOpenLibrary={onOpenLibrary} />
+            title="Voice"
+            footer="Talking uses your phone's offline speech recognition, so it works without the internet. To add a language, download its offline pack in the phone's voice input settings."
+          >
+            <VoiceLanguage />
           </Section>
         )}
+      </>
+    ),
 
+    AI: () => (
+      <>
+        <Card>
+          <Row
+            title="Search the web"
+            description={settings.webSearch
+              ? 'For questions that need current information, or when you tap the globe. Only the search words go to DuckDuckGo.'
+              : 'Off: answers come from the AI, your notes and your libraries only.'}
+            left={(p) => <RowIcon {...p} icon="web" />}
+            right={(p) => <Switch style={p.style} value={settings.webSearch} onValueChange={(v) => updateSettings({ webSearch: v })} />}
+          />
+        </Card>
+        {engine.models && (
+          <Section title="Model">
+            <RadioButton.Group value={settings.modelId} onValueChange={(id) => updateSettings({ modelId: id })}>
+              {/* The model that suits this phone (listed first) and any you have; the rest wait behind "Other models".
+                  Models no longer offered show only while they're on the phone. */}
+              {shownModels(engine.models, settings.modelId, allModels).map((m, i) => (
+                <View key={m.id}>
+                  {i > 0 && <Divider />}
+                  <ModelRow
+                    model={m} selected={settings.modelId === m.id} onSelect={() => updateSettings({ modelId: m.id })} onChanged={changed}
+                    replaces={[
+                      ...engine.models!.chatModels().filter((o) => o.downloaded && o.id !== m.id),
+                      ...[engine.models!.visionModel()].filter((v) => v.downloaded && v.forModel && v.forModel !== m.id),
+                    ]}
+                  />
+                </View>
+              ))}
+            </RadioButton.Group>
+            {!allModels && shownModels(engine.models, settings.modelId, true).length > shownModels(engine.models, settings.modelId, false).length && (
+              <>
+                <Divider />
+                <Row
+                  title="Other models"
+                  description="Smaller or older models, if this one doesn't suit your phone. Getting one replaces the current model."
+                  left={(p) => <RowIcon {...p} icon="view-list-outline" />}
+                  right={(p) => <List.Icon {...p} icon="chevron-down" />}
+                  onPress={() => setAllModels(true)}
+                />
+              </>
+            )}
+          </Section>
+        )}
+        {engine.models && (
+          <Section title="Add-ons">
+            <ModelRow model={engine.models.searchModel()} onChanged={changed} />
+            <Divider />
+            <ModelRow model={engine.models.visionModel()} onChanged={changed} icon="image-search-outline" />
+          </Section>
+        )}
         <Section
-          {...group('Appearance')}
-          icon="palette-outline"
-          summary={({ light: 'Light', dark: 'Dark', system: Platform.OS === 'web' ? 'Match system' : 'Match phone' } as const)[settings.appearance]}
+          title="Speed and heat"
+          footer={[
+            settings.performance === 'cool'
+              ? 'Cool: slower replies, least heat and battery. The model loads only when you send.'
+              : settings.performance === 'max'
+                ? 'Max: quickest with long questions and files. Uses more cores and keeps the model ready, so it runs warmer.'
+                : 'Balanced: quick replies without working the device too hard.',
+            engine.lastSpeed?.() ? `Last reply: ${engine.lastSpeed()!.toFixed(1)} tokens a second.` : '',
+          ].filter(Boolean).join(' ')}
         >
+          <View style={styles.pad}>
+            <SegmentedButtons
+              value={settings.performance}
+              onValueChange={(v) => updateSettings({ performance: v as Performance })}
+              buttons={[
+                // No icons, as with the other choices of three: with them, "Balanced" was cut short on a phone's width.
+                { value: 'cool', label: 'Cool' },
+                { value: 'balanced', label: 'Balanced' },
+                { value: 'max', label: 'Max' },
+              ]}
+            />
+          </View>
+        </Section>
+        {engine.models && (
+          <Section
+            title="Runs on"
+            footer="CPU works on every phone. The others can be quicker or cooler on some phones; if one doesn't work, the phone uses the CPU instead."
+          >
+            <View style={styles.pad}>
+              <SegmentedButtons
+                value={settings.accel}
+                onValueChange={(v) => updateSettings({ accel: v as Accel })}
+                buttons={[
+                  { value: 'cpu', label: 'CPU' },
+                  { value: 'gpu', label: 'GPU' },
+                  { value: 'npu', label: 'AI chip' },
+                ]}
+              />
+            </View>
+          </Section>
+        )}
+      </>
+    ),
+
+    Memory: () => (
+      <Card>
+        <Row
+          title="Learn from my chats"
+          description="Saves lasting facts and preferences as you talk"
+          left={(p) => <RowIcon {...p} icon="lightbulb-on-outline" />}
+          right={(p) => <Switch style={p.style} value={settings.learn} onValueChange={(v) => updateSettings({ learn: v })} />}
+        />
+        <Divider />
+        <Row
+          title="Look back at earlier chats"
+          description={'When you ask "what did we say about…", it searches your earlier chats on this device'}
+          left={(p) => <RowIcon {...p} icon="history" />}
+          right={(p) => <Switch style={p.style} value={settings.recallChats !== false} onValueChange={(v) => updateSettings({ recallChats: v })} />}
+        />
+        {questionSupported && (
+          <>
+            <Divider />
+            <QuestionRows onToast={setToast} />
+          </>
+        )}
+      </Card>
+    ),
+
+    Home: () => (
+      <Section footer={phone
+        ? 'At home, chats, memory and notes sync with your laptop, and the phone can use its bigger AI. Photos stay on the phone.'
+        : 'Your phone syncs chats, memory and notes with this laptop over home Wi-Fi, and can use its bigger AI.'}
+      >
+        {phone ? <ConnectLaptop /> : <PairPhone />}
+      </Section>
+    ),
+
+    Libraries: () => (
+      <Section footer={`When a library is used, the answer says which file or article it came from. Aislet only reads your own files: it never changes, moves or deletes them.${phone ? ' Adding a file on the Library page puts a copy in the library folder.' : ''}`}>
+        <Libraries onToast={setToast} onOpenLibrary={onOpenLibrary} />
+      </Section>
+    ),
+
+    Messages: () => (
+      <Section footer={MESSAGES_FOOTER}>
+        <MessagesSettings onToast={setToast} />
+      </Section>
+    ),
+
+    Appearance: () => (
+      <>
+        <Card>
           <View style={styles.pad}>
             <SegmentedButtons
               value={settings.appearance}
@@ -1021,11 +1047,11 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
                 // No icons here: with them, "Match phone" was cut short on a phone's width.
                 { value: 'light', label: 'Light' },
                 { value: 'dark', label: 'Dark' },
-                { value: 'system', label: Platform.OS === 'web' ? 'Match system' : 'Match phone' },
+                { value: 'system', label: phone ? 'Match phone' : 'Match system' },
               ]}
             />
           </View>
-          {Platform.OS !== 'web' && (
+          {phone && (
             <>
               <Divider />
               <Row
@@ -1036,214 +1062,167 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
               />
             </>
           )}
-        </Section>
-
-        <>
-            <Section {...group('Memory')} icon="brain" summary={settings.learn ? 'Learning from your chats' : 'Not learning from your chats'}>
-              <Row
-                title="Learn from my chats"
-                description="Saves lasting facts and preferences as you talk"
-                left={(p) => <RowIcon {...p} icon="lightbulb-on-outline" />}
-                right={(p) => <Switch style={p.style} value={settings.learn} onValueChange={(v) => updateSettings({ learn: v })} />}
-              />
-              <Divider />
-              <Row
-                title="Look back at earlier chats"
-                description={'When you ask "what did we say about…", it searches your earlier chats on this device'}
-                left={(p) => <RowIcon {...p} icon="history" />}
-                right={(p) => <Switch style={p.style} value={settings.recallChats !== false} onValueChange={(v) => updateSettings({ recallChats: v })} />}
-              />
-              {questionSupported && (
-                <>
-                  <Divider />
-                  <QuestionRows onToast={setToast} />
-                </>
-              )}
-            </Section>
-
-          {voiceSupported && (
-            <Section
-              {...group('Voice')}
-              icon="microphone-outline"
-              summary="The language you talk in"
-              footer="Talking uses your phone's offline speech recognition, so it works without the internet. To add a language, download its offline pack in the phone's voice input settings."
-            >
-              <VoiceLanguage />
-            </Section>
-          )}
-
-          {widgetSupported && (
-            <Section {...group('Widget')} icon="widgets-outline" summary="Put Aislet on your home screen">
-              <WidgetRow onToast={setToast} />
-            </Section>
-          )}
-
-          {messagesSupported && (
-            <Section {...group('Messages')} icon="message-processing-outline" summary="Let Aislet read the chat messages you ask about" footer={MESSAGES_FOOTER}>
-              <MessagesSettings onToast={setToast} />
-            </Section>
-          )}
-
-          <Section
-            {...group('Speed and heat')}
-            icon="speedometer"
-            summary={({ cool: 'Cool', balanced: 'Balanced', max: 'Max' } as const)[settings.performance]}
-            footer={[
-              settings.performance === 'cool'
-                ? 'Cool: slower replies, least heat and battery. The model loads only when you send.'
-                : settings.performance === 'max'
-                  ? 'Max: quickest with long questions and files. Uses more cores and keeps the model ready, so it runs warmer.'
-                  : 'Balanced: quick replies without working the device too hard.',
-              engine.lastSpeed?.() ? `Last reply: ${engine.lastSpeed()!.toFixed(1)} tokens a second.` : '',
-            ].filter(Boolean).join(' ')}
-          >
-            <View style={styles.pad}>
-              <Text variant="labelLarge">Performance</Text>
-              <SegmentedButtons
-                value={settings.performance}
-                onValueChange={(v) => updateSettings({ performance: v as Performance })}
-                buttons={[
-                  { value: 'cool', label: 'Cool', icon: 'snowflake' },
-                  { value: 'balanced', label: 'Balanced', icon: 'scale-balance' },
-                  { value: 'max', label: 'Max', icon: 'lightning-bolt' },
-                ]}
-              />
-            </View>
+        </Card>
+        {widgetSupported && (
+          <Section title="Home screen">
+            <WidgetRow onToast={setToast} />
           </Section>
+        )}
+      </>
+    ),
 
-          {Platform.OS === 'web' && (
-            <Section {...group('Keyboard shortcuts')} icon="keyboard-outline" summary="Keys for the things you do most">
-              {SHORTCUTS.map((s, i) => (
-                <View key={s.label}>
-                  {i > 0 && <Divider />}
-                  <Row
-                    title={s.label}
-                    right={(p) => <Text variant="labelLarge" style={[p.style, styles.keys, { color: theme.colors.onSurfaceVariant }]}>{s.keys}</Text>}
-                  />
-                </View>
-              ))}
-            </Section>
-          )}
+    'Keyboard shortcuts': () => (
+      <Card>
+        {SHORTCUTS.map((s, i) => (
+          <View key={s.label}>
+            {i > 0 && <Divider />}
+            <Row
+              title={s.label}
+              right={(p) => <Text variant="labelLarge" style={[p.style, styles.keys, { color: theme.colors.onSurfaceVariant }]}>{s.keys}</Text>}
+            />
+          </View>
+        ))}
+      </Card>
+    ),
 
-          <Section
-            {...group('Your data')}
-            icon="database-outline"
-            summary={`${backupSupported ? 'Backups, export' : 'Export'}, import and deleting chats`}
-            footer={backupSupported
-              ? 'Backups and exports hold your memory and notes; chats stay where they are. Export makes a plain file to bring them to your other device.'
-              : 'Export makes a file with your memory and notes. Import it on your other device to bring them over. Chats stay where they are.'}
-          >
-            {backupSupported && <Backups onToast={setToast} />}
+    'Your data': () => (
+      <Section footer={backupSupported
+        ? 'Backups and exports hold your memory and notes; chats stay where they are. Export makes a plain file to bring them to your other device.'
+        : 'Export makes a file with your memory and notes. Import it on your other device to bring them over. Chats stay where they are.'}
+      >
+        {backupSupported && <Backups onToast={setToast} />}
+        <Row
+          title="Export memory and notes"
+          description={`${memories.length} facts · ${notes.length} notes`}
+          left={(p) => <RowIcon {...p} icon="export-variant" />}
+          onPress={() => exportData().catch((e) => setToast((e as Error).message))}
+        />
+        <Divider />
+        <Row
+          title="Import from a backup"
+          description="Adds anything new; nothing is overwritten"
+          left={(p) => <RowIcon {...p} icon="import" />}
+          onPress={async () => {
+            try {
+              const summary = await importData();
+              if (summary) setToast(summary);
+            } catch (e) {
+              setToast((e as Error).message);
+            }
+          }}
+        />
+        <Divider />
+        {(() => {
+          const active = chats.filter((c) => !c.archived).length;
+          const bringBack = !active && chats.length > 0; // everything's archived: offer to bring it back
+          return (
             <Row
-              title="Export memory and notes"
-              description={`${memories.length} facts · ${notes.length} notes`}
-              left={(p) => <RowIcon {...p} icon="export-variant" />}
-              onPress={() => exportData().catch((e) => setToast((e as Error).message))}
-            />
-            <Divider />
-            <Row
-              title="Import from a backup"
-              description="Adds anything new; nothing is overwritten"
-              left={(p) => <RowIcon {...p} icon="import" />}
-              onPress={async () => {
-                try {
-                  const summary = await importData();
-                  if (summary) setToast(summary);
-                } catch (e) {
-                  setToast((e as Error).message);
-                }
-              }}
-            />
-            <Divider />
-            {(() => {
-              const active = chats.filter((c) => !c.archived).length;
-              const bringBack = !active && chats.length > 0; // everything's archived: offer to bring it back
-              return (
-                <Row
-                  title={bringBack ? 'Unarchive all chats' : 'Archive all chats'}
-                  description={bringBack
-                    ? `${chats.length} archived. They go back in the chat list.`
-                    : 'Hides them from the chat list and the new-chat page, say before a demo. Nothing is deleted.'}
-                  left={(p) => <RowIcon {...p} icon={bringBack ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'} />}
-                  disabled={!chats.length}
-                  onPress={() => {
-                    archiveChats('all', !bringBack)
-                      .then(() => setToast(bringBack ? 'Chats unarchived.' : 'Chats archived. Find them under Archived in the ☰ menu.'))
-                      .catch((e) => setToast((e as Error).message));
-                  }}
-                />
-              );
-            })()}
-            <Divider />
-            <Row
-              title="Delete all chats"
-              titleStyle={{ color: theme.colors.error }}
-              description={`${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}. Memory and notes are kept.`}
-              left={(p) => <RowIcon {...p} icon="trash-can-outline" color={theme.colors.error} />}
+              title={bringBack ? 'Unarchive all chats' : 'Archive all chats'}
+              description={bringBack
+                ? `${chats.length} archived. They go back in the chat list.`
+                : 'Hides them from the chat list and the new-chat page, say before a demo. Nothing is deleted.'}
+              left={(p) => <RowIcon {...p} icon={bringBack ? 'archive-arrow-up-outline' : 'archive-arrow-down-outline'} />}
               disabled={!chats.length}
-              onPress={async () => {
-                if (await confirm('Delete all chats?', "This can't be undone. Your memory and notes stay.")) clearChats();
+              onPress={() => {
+                archiveChats('all', !bringBack)
+                  .then(() => setToast(bringBack ? 'Chats unarchived.' : 'Chats archived. Find them under Archived in the ☰ menu.'))
+                  .catch((e) => setToast((e as Error).message));
               }}
             />
-          </Section>
+          );
+        })()}
+        <Divider />
+        <Row
+          title="Delete all chats"
+          titleStyle={{ color: theme.colors.error }}
+          description={`${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}. Memory and notes are kept.`}
+          left={(p) => <RowIcon {...p} icon="trash-can-outline" color={theme.colors.error} />}
+          disabled={!chats.length}
+          onPress={async () => {
+            if (await confirm('Delete all chats?', "This can't be undone. Your memory and notes stay.")) clearChats();
+          }}
+        />
+      </Section>
+    ),
 
-          <Section
-            {...group('Privacy')}
-            icon="shield-lock-outline"
-            summary="What stays on your device"
-            footer={Platform.OS === 'web'
-              ? 'Try it with this computer offline: everything except downloads still works.'
-              : 'Try it with Wi-Fi and mobile data off: everything except downloads still works.'}
-          >
-            <Privacy />
-          </Section>
+    Privacy: () => (
+      <Section footer={phone
+        ? 'Try it with Wi-Fi and mobile data off: everything except downloads still works.'
+        : 'Try it with this computer offline: everything except downloads still works.'}
+      >
+        <Privacy />
+      </Section>
+    ),
+  };
 
-          {engine.models && (
-            <Section {...group('Advanced')} icon="tune-variant" summary="What the AI runs on">
-              {(
-                <>
-                  <View style={styles.pad}>
-                    <Text variant="labelLarge">Runs on</Text>
-                    <SegmentedButtons
-                      value={settings.accel}
-                      onValueChange={(v) => updateSettings({ accel: v as Accel })}
-                      buttons={[
-                        { value: 'cpu', label: 'CPU' },
-                        { value: 'gpu', label: 'GPU' },
-                        { value: 'npu', label: 'AI chip' },
-                      ]}
-                    />
-                    <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-                      CPU works on every phone. The others can be quicker or cooler on some phones; if one doesn't work, the phone uses the CPU instead.
-                    </Text>
-                  </View>
-                  {!!settings.hubUrl && !!settings.hubKey && hub.connected && (
-                    <>
-                      <Divider />
-                      <LaptopAddress />
-                    </>
-                  )}
-                </>
+  return (
+    <View style={styles.flex}>
+      {page ? (
+        // A place, on its own page. It comes in from the right, as the list comes back from the left.
+        <ScrollView key={page} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+          <Appear from="right" distance={24} style={styles.pageBody}>
+            <View style={styles.back}>
+              <IconButton icon="arrow-left" style={styles.backButton} accessibilityLabel="Back to Settings" onPress={() => { tap(); close(); }} />
+              <Text variant="titleLarge" style={styles.backTitle} accessibilityRole="header">{page}</Text>
+            </View>
+            {pages[page]()}
+          </Appear>
+        </ScrollView>
+      ) : (
+        <ScrollView key="list" contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+          <Appear from={seen.current ? 'left' : 'none'} distance={24} skip={!seen.current} style={styles.pageBody}>
+            <PageTitle inBar={inBar}>Settings</PageTitle>
+            {/* The one thing worth knowing before anything else here: which AI answers, and whether it's ready. */}
+            <FeatureCard
+              icon={engine.where === 'laptop' ? 'laptop' : 'cellphone'}
+              title={status?.label ?? 'Checking…'}
+              about={(status?.ready ? `Ready${status.model ? ` · ${status.model}` : ''}. Works with no internet.` : status?.problem) ?? ''}
+              corner={(
+                <View style={styles.state}>
+                  <View style={[styles.statusDot, { backgroundColor: !status || status.starting ? STATUS_COLOURS.checking : status.ready ? STATUS_COLOURS.ready : STATUS_COLOURS.problem }]} />
+                </View>
               )}
-            </Section>
-          )}
-
-        </>
-
-        <Text variant="bodySmall" style={[styles.about, { color: theme.colors.onSurfaceVariant }]}>
-          {engine.where === 'laptop'
-            ? `${APP_NAME} runs on this laptop through Ollama. Your data stays on your own devices.`
-            : `${APP_NAME} runs on this phone, and on your laptop when you're home. Your data stays on your own devices; the internet is only used to download models.`}
-          {'\n\n'}
-          <Text
-            variant="bodySmall"
-            style={{ color: theme.colors.tertiary }}
-            onPress={() => Linking.openURL('https://github.com/latczar/aislet/blob/main/THIRD_PARTY_LICENSES.md')}
-          >
-            Open-source licences
-          </Text>
-        </Text>
-      </ScrollView>
+            >
+              {status?.needsModel && <Pill icon="download-outline" label="Choose a model" onPress={() => open('AI')} />}
+              <Pill icon="refresh" label="Check" outline onPress={refreshStatus} />
+            </FeatureCard>
+            {places.map((group, g) => (
+              <View key={g} style={styles.section}>
+                {!!group.label && <SectionLabel>{group.label}</SectionLabel>}
+                <Card>
+                  {group.rows.map((r, i) => (
+                    <View key={r.key}>
+                      {i > 0 && <Divider />}
+                      <Row
+                        title={r.key}
+                        description={r.about}
+                        descriptionNumberOfLines={1}
+                        left={(p) => <RowIcon {...p} icon={r.icon} />}
+                        right={(p) => <View style={p.style}><Icon source="chevron-right" size={22} color={theme.colors.onSurfaceVariant} /></View>}
+                        onPress={() => open(r.key)}
+                        accessibilityRole="button"
+                      />
+                    </View>
+                  ))}
+                </Card>
+              </View>
+            ))}
+            <Text variant="bodySmall" style={[styles.about, { color: theme.colors.onSurfaceVariant }]}>
+              {engine.where === 'laptop'
+                ? `${APP_NAME} runs on this laptop through Ollama. Your data stays on your own devices.`
+                : `${APP_NAME} runs on this phone, and on your laptop when you're home. Your data stays on your own devices; the internet is only used to download models.`}
+              {'\n\n'}
+              <Text
+                variant="bodySmall"
+                style={{ color: theme.colors.tertiary }}
+                onPress={() => Linking.openURL('https://github.com/latczar/aislet/blob/main/THIRD_PARTY_LICENSES.md')}
+              >
+                Open-source licences
+              </Text>
+            </Text>
+          </Appear>
+        </ScrollView>
+      )}
       <Snackbar visible={!!toast} onDismiss={() => setToast(null)} duration={3000}>{toast}</Snackbar>
     </View>
   );
@@ -1251,13 +1230,13 @@ export function SettingsView({ inBar, onOpenLibrary }: { inBar?: boolean; onOpen
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  page: { padding: SPACE.page, paddingBottom: 28, gap: 8, width: '100%', maxWidth: 720, alignSelf: 'center' },
+  page: { padding: SPACE.page, paddingBottom: 28, width: '100%', maxWidth: 720, alignSelf: 'center' },
+  pageBody: { gap: 8 },
+  back: { flexDirection: 'row', alignItems: 'center', gap: 2, marginLeft: -8, marginTop: -6, marginBottom: 2 },
+  backButton: { margin: 0 },
+  backTitle: { fontFamily: FONT.semibold, flex: 1 },
   h1: { fontFamily: FONT.semibold, marginBottom: 8 },
   section: { gap: 6, marginTop: 4 },
-  sectionText: { fontFamily: FONT.semibold, letterSpacing: 0.2 },
-  sectionHead: { borderRadius: 8 },
-  sectionHeadInner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, paddingTop: 6, minHeight: 28 },
-  openAll: { alignSelf: 'flex-end', marginVertical: -4 },
   footer: { paddingHorizontal: 4, lineHeight: 18 },
   profile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
   pad: { padding: 14, gap: 10 },

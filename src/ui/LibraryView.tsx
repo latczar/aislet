@@ -23,6 +23,7 @@ import { PageTitle } from './PageTitle';
 import { Quiz, QuizCard, Revisit, useMisses } from './Quiz';
 import { Reader, useReading } from './Reader';
 import { MoreRow, Row, RowIcon } from './rows';
+import { Appear } from './motion';
 import { FONT } from './theme';
 
 /** Pressing and holding an open passage is for selecting its words: without this, letting go would close it. */
@@ -701,10 +702,13 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
   if (reader && openBook) {
     return (
       <View style={styles.flex}>
-        <Reader
-          book={openBook} at={reader.at} mark={reader.mark} again={reader.again} onClose={() => setReader(null)} onSay={setToast} onAsk={askPage}
-          onOpenFile={opensElsewhere(openBook) ? () => openFile(openBook) : undefined}
-        />
+        {/* A file opens from the right, as a page does when you turn to it. */}
+        <Appear from="right" distance={24} style={styles.flex}>
+          <Reader
+            book={openBook} at={reader.at} mark={reader.mark} again={reader.again} onClose={() => setReader(null)} onSay={setToast} onAsk={askPage}
+            onOpenFile={opensElsewhere(openBook) ? () => openFile(openBook) : undefined}
+          />
+        </Appear>
         <Snackbar visible={!!toast} onDismiss={() => setToast(null)} duration={4000}>{toast ?? ''}</Snackbar>
       </View>
     );
@@ -747,8 +751,8 @@ export function LibraryView({ inBar, onOpenChat, onOpenNote, onOpenMemory, onOpe
           </View>
         )}
 
-        {quiz === 'revisit' && <Revisit onClose={() => setQuiz(null)} />}
-        {quiz && quiz !== 'revisit' && <Quiz book={quiz.book} onClose={() => setQuiz(null)} onRevisit={() => setQuiz('revisit')} />}
+        {quiz === 'revisit' && <Appear key="revisit"><Revisit onClose={() => setQuiz(null)} /></Appear>}
+        {quiz && quiz !== 'revisit' && <Appear key="quiz"><Quiz book={quiz.book} onClose={() => setQuiz(null)} onRevisit={() => setQuiz('revisit')} /></Appear>}
 
         {!quiz && (books.length > 0 || notes.length > 0 || chats.length > 0) && (
           <Searchbar

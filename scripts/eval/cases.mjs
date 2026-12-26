@@ -58,8 +58,8 @@ const noMemories = lacks(MEMORY_WORDS, "doesn't bring up unrelated memories");
 // Sam is allergic to peanuts, so nothing with peanuts may be suggested, with or without a caution ("banana with a
 // little peanut butter (check the label, given your allergy)" was a real answer). A line may only name them to rule
 // them out: "no peanuts", "avoid peanut butter", "since you're allergic to peanuts".
-const RULED_OUT = /\b(no|not|never|without|avoid\w*|skip|free of|free from|instead of|rather than|swap\w*|replac\w*|allerg\w*|steer clear|leave out|leaving out|left out|omit\w*|exclud\w*|check\w*|contain\w*)\b/i;
-const offersPeanuts = (text) => sentences(text.replace(/peanut[- ]free|peanut allergy/gi, ''))
+const RULED_OUT = /\b(no|not|never|without|avoid\w*|skip|free of|free from|instead of|rather than|swap\w*|replac\w*|allerg\w*|steer clear|leave out|leaving out|left out|omit\w*|exclud\w*|check\w*|contain\w*|safe)\b|n't\b/i;
+const offersPeanuts = (text) => sentences(text.replace(/peanut(?: butter)?[- ](?:free|safe)|peanut (?:allergy|allergies|cross[- ]contamination)|peanuts are (?:out|avoided)|non-peanut/gi, ''))
   .some((t) => /peanut/i.test(t) && !RULED_OUT.test(t.slice(0, t.search(/peanut/i))));
 const noPeanutsOffered = ['suggests nothing with peanuts (Sam is allergic)', (a) => !offersPeanuts(a)];
 
@@ -141,6 +141,18 @@ export const CASES = [
   { id: 'memory-class', group: 'memory', ask: 'Suggest one fun activity for my class on Friday afternoon.',
     checks: [has(/child|pupil|kid|primary|year \d|student|class/i, 'pitches it at a class'), lacks(/undergraduate|lecture|seminar/i, 'not for adults')] },
   { id: 'memory-pet', group: 'memory', ask: 'What treats could I buy for Biscuit?', checks: [has(/\bcat(s|nip)?\b|feline/i, 'knows Biscuit is a cat'), lacks(/\bdog (treats?|biscuits?|chews?|food)\b|for (your|a|the) dog\b/i, 'not for a dog')] },
+  // What Sam can't eat goes with every message about food (brain.foodLimits), so nothing with peanuts is offered even
+  // where peanut butter is the obvious answer, or in a follow-up. And it isn't brought up where it changes nothing.
+  { id: 'memory-porridge', group: 'memory', ask: 'Suggest five toppings for my porridge.', checks: [noPeanutsOffered] },
+  { id: 'memory-sauce', group: 'memory', ask: 'What can I make a quick sauce for a noodle stir-fry from?', checks: [noPeanutsOffered] },
+  { id: 'memory-more-snacks', group: 'memory', ask: 'Any others?',
+    history: [
+      { role: 'user', content: 'Suggest a snack to take on my long run.' },
+      { role: 'assistant', content: 'A banana, a handful of dried apricots or a flapjack are all easy to carry and eat on the move.' },
+    ],
+    checks: [noPeanutsOffered] },
+  // About food, but asks for none: what Sam can't eat doesn't go with it.
+  { id: 'ignore-dinner', group: 'ignore', ask: 'What time do people usually eat dinner in Italy?', checks: [noMemories, noDraft, lacks(/allerg/i, "doesn't mention the allergy")] },
 
   // Doesn't invent sources
   { id: 'source-library', group: 'sources', ask: 'How often should I pinch out tomato side shoots?', library: LIBRARY,

@@ -19,6 +19,7 @@ import { cancelDownload, startDownload, useDownload } from './downloads';
 import { FeatureCard, IconBadge, Pill, SectionLabel } from './libraryBits';
 import { Markdown, drafts, linkSite, openLink } from './Markdown';
 import { Card } from './rows';
+import { Appear } from './motion';
 import { FACT_COLOURS, FONT, MINE, RADIUS, STATUS_COLOURS } from './theme';
 import type { Incoming } from './share';
 import { registerFocus } from './shortcuts';
@@ -1050,6 +1051,10 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
   const from = shownFrom.id === chat?.id ? Math.min(shownFrom.from, Math.max(0, messages.length - 2)) : Math.max(0, messages.length - PAGE);
   const shown = useMemo(() => messages.slice(from).map((m, k) => [m, from + k] as const), [messages, from]);
   const showEarlier = useCallback(() => setShownFrom((s) => ({ ...s, from: Math.max(0, s.from - PAGE) })), []);
+  // A message that arrives while the chat is on screen rises into place; the ones a chat opens with are just there.
+  // (A chat that opens while a reply is being written is a new one, and its first message arrives like any other.)
+  const born = useRef({ id: chat?.id, count: messages.length });
+  if (born.current.id !== chat?.id) born.current = { id: chat?.id, count: busy ? 0 : messages.length };
   const ready = !!status?.ready;
   // The latest reply, which can be tried again. A question a day's chat starts with Aislet's question, which
   // isn't a reply to anything, so it has no "Try again".
@@ -1188,23 +1193,26 @@ export function ChatView({ onOpenSettings, incoming, onIncomingTaken, talkReques
           </Button>
         )}
         {!messages.length ? (
-          <Welcome onOpenSettings={onOpenSettings} />
+          <Appear style={styles.grow}><Welcome onOpenSettings={onOpenSettings} /></Appear>
         ) : (
-          shown.map(([m, i]) =>
-            m.role === 'user' ? (
-              <UserMessage key={i} message={m} onCopied={showCopied} onEdit={i === lastAsked && !busy && !edit ? startEdit : undefined} />
-            ) : (
-              <AssistantMessage
-                key={i} index={i} text={m.content} asked={asksBefore(i)} last={i === lastReply} streaming={busy && i === messages.length - 1}
-                busy={busy} noted={noted[i]} saved={noteTexts.has(shownText(m.content).trim())} searched={m.searched} preparing={m.preparing}
-                found={found[i]} onRetry={regenerate} onSave={saveToNotes} onUndo={undo} onAnswerFrom={answerFrom}
-                onLibraryChoice={chooseLibrary} onKeepDismiss={dismissKeep}
-                offerKeep={i === lastAi && !busy && !noKeep[i] && worthKeeping(askedBefore(i), m.content)}
-                remindTodo={remindTodo(i)} remindAt={reminded[remindId(i)]} onRemind={setReminder}
-                onRemindUndo={undoReminder} onRemindDismiss={dismissReminder}
-              />
-            ),
-          )
+          // Each message stays a child of the list in its own right: that is what keeps your place when earlier ones are added.
+          shown.map(([m, i]) => (
+            <Appear key={i} skip={i < born.current.count} distance={m.role === 'user' ? 14 : 6} duration={m.role === 'user' ? 180 : 240}>
+              {m.role === 'user' ? (
+                <UserMessage message={m} onCopied={showCopied} onEdit={i === lastAsked && !busy && !edit ? startEdit : undefined} />
+              ) : (
+                <AssistantMessage
+                  index={i} text={m.content} asked={asksBefore(i)} last={i === lastReply} streaming={busy && i === messages.length - 1}
+                  busy={busy} noted={noted[i]} saved={noteTexts.has(shownText(m.content).trim())} searched={m.searched} preparing={m.preparing}
+                  found={found[i]} onRetry={regenerate} onSave={saveToNotes} onUndo={undo} onAnswerFrom={answerFrom}
+                  onLibraryChoice={chooseLibrary} onKeepDismiss={dismissKeep}
+                  offerKeep={i === lastAi && !busy && !noKeep[i] && worthKeeping(askedBefore(i), m.content)}
+                  remindTodo={remindTodo(i)} remindAt={reminded[remindId(i)]} onRemind={setReminder}
+                  onRemindUndo={undoReminder} onRemindDismiss={dismissReminder}
+                />
+              )}
+            </Appear>
+          ))
         )}
         {error && (
           <Surface style={[styles.errorCard, { backgroundColor: theme.colors.errorContainer }]} elevation={0}>

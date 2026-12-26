@@ -1,6 +1,6 @@
 // Layout: a sidebar on the PC; on the phone, a menu (☰) that slides in with chats, Memory, Notes, Library and Settings.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AppState, Image, Modal, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Animated, AppState, Image, Modal, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Button, Icon, IconButton, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { APP_NAME } from '../config';
@@ -20,6 +20,7 @@ import { type Incoming, useIncomingShare } from './share';
 import { focusSoon, useShortcuts } from './shortcuts';
 import { type WidgetAction, useWidgetLinks } from '../widget';
 import { useQuestionLinks } from '../dailyQuestion';
+import { Appear, Sink, useSlide } from './motion';
 import { FONT } from './theme';
 
 type ViewKey = 'chat' | 'memory' | 'notes' | 'library' | 'settings';
@@ -41,6 +42,9 @@ export function Shell() {
   const [view, setView] = useState<ViewKey>(() => (ROUTES.some((r) => r.key === startView) ? (startView as ViewKey) : 'chat'));
   const [noteToOpen, setNoteToOpen] = useState<string | null>(null); // a note the Library's search found
   const [chatsOpen, setChatsOpen] = useState(false);
+  // The menu slides in from the left over a dimmed page, and stays drawn until it has slid away again.
+  const slide = useSlide(chatsOpen);
+  const [settingsHome, setSettingsHome] = useState(0); // Settings chosen in the menu while on one of its pages: back to its list
   const [shared, setShared] = useState<Incoming | null>(null);     // arrived from another app
   const [incoming, setIncoming] = useState<Incoming | null>(null); // handed to the message box
   const keyboard = useKeyboardInset();
@@ -131,7 +135,7 @@ export function Shell() {
               onOpenSettings={() => setView('settings')}
             />
           )
-            : <SettingsView inBar={!wide} onOpenLibrary={libraries.supported ? () => setView('library') : undefined} />;
+            : <SettingsView inBar={!wide} home={settingsHome} onOpenLibrary={libraries.supported ? () => setView('library') : undefined} />;
 
   const startChat = () => {
     tap();
@@ -184,7 +188,8 @@ export function Shell() {
               const count = holds[r.key]?.[0];
               return (
                 <Pressable
-                  key={r.key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => setView(r.key)}
+                  key={r.key} accessibilityRole="button" accessibilityState={{ selected: on }}
+                  onPress={() => { if (r.key === 'settings' && on) setSettingsHome((n) => n + 1); setView(r.key); }}
                   style={({ pressed }) => [styles.navRow, (on || pressed) && { backgroundColor: on ? theme.colors.surface : theme.colors.surfaceDisabled },
                     on && { borderColor: theme.colors.outlineVariant }]}
                 >
@@ -198,13 +203,20 @@ export function Shell() {
         </View>
         <View style={styles.flex}>
           {view === 'chat' && <ChatHeader />}
-          {content}
+          {/* A page fades in, rising a little, when you move to it. */}
+          <Appear key={view} distance={8} duration={180} style={styles.flex}>{content}</Appear>
         </View>
       </View>
     );
   }
 
-  const go = (key: ViewKey) => { tap(); setView(key); setChatsOpen(false); };
+  const go = (key: ViewKey) => {
+    tap();
+    if (key === 'settings' && view === 'settings') setSettingsHome((n) => n + 1);
+    setView(key);
+    setChatsOpen(false);
+  };
+  const sheetWidth = Math.min(360, width * 0.84);
   return (
     <View
       ref={keyboard.ref}
@@ -222,11 +234,18 @@ export function Shell() {
           <Text variant="titleLarge" style={styles.brandText}>{ROUTES.find((r) => r.key === view)?.title}</Text>
         </View>
       )}
-      <View style={[styles.flex, { paddingBottom: keyboard.open && keyboard.inset > 0 ? 0 : insets.bottom }]}>{content}</View>
+      <View style={[styles.flex, { paddingBottom: keyboard.open && keyboard.inset > 0 ? 0 : insets.bottom }]}>
+        <Appear key={view} distance={8} duration={180} style={styles.flex}>{content}</Appear>
+      </View>
 
-      <Modal visible={chatsOpen} transparent animationType="fade" onRequestClose={() => setChatsOpen(false)} statusBarTranslucent>
+      <Modal visible={slide.shown} transparent animationType="none" onRequestClose={() => setChatsOpen(false)} statusBarTranslucent>
         <View style={styles.sheetRow}>
-          <View style={[styles.sheet, { backgroundColor: theme.colors.background, paddingTop: insets.top + 12, paddingBottom: insets.bottom }]}>
+          <Animated.View
+            style={[styles.sheet, {
+              width: sheetWidth, backgroundColor: theme.colors.background, paddingTop: insets.top + 12, paddingBottom: insets.bottom,
+              transform: [{ translateX: slide.at.interpolate({ inputRange: [0, 1], outputRange: [-sheetWidth, 0] }) }],
+            }]}
+          >
             <View style={styles.sheetHead}>
               <Image source={require('../../assets/icon.png')} style={styles.brandIcon} />
               <Text variant="titleLarge" style={[styles.flex, styles.brandText]}>{APP_NAME}</Text>
@@ -238,9 +257,10 @@ export function Shell() {
                 const count = holds[r.key] ? holds[r.key]!.join(' ') : '';
                 const ink = on ? theme.colors.onPrimary : theme.colors.onSurface;
                 return (
-                  <Pressable
+                  <Sink
                     key={r.key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => go(r.key)}
-                    style={({ pressed }) => [styles.tile, {
+                    style={styles.tileSlot}
+                    face={({ pressed }) => [styles.tile, {
                       // Where you are is the one dark tile, like the dark card a page gives its main action.
                       backgroundColor: on ? theme.colors.primary : pressed ? theme.colors.surfaceVariant : theme.colors.surface,
                       borderColor: on ? theme.colors.primary : theme.colors.outlineVariant,
@@ -249,7 +269,7 @@ export function Shell() {
                     <Icon source={on ? r.focusedIcon : r.unfocusedIcon} size={22} color={ink} />
                     <Text variant="labelMedium" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={[styles.tileText, { color: ink }]}>{r.title}</Text>
                     {!!count && <Text variant="labelSmall" numberOfLines={1} style={{ color: on ? theme.colors.onPrimary : theme.colors.onSurfaceVariant, opacity: on ? 0.72 : 1 }}>{count}</Text>}
-                  </Pressable>
+                  </Sink>
                 );
               })}
             </View>
@@ -266,8 +286,10 @@ export function Shell() {
                 )}
               />
             </View>
-          </View>
-          <Pressable style={styles.scrim} onPress={() => setChatsOpen(false)} accessibilityLabel="Close menu" />
+          </Animated.View>
+          <Animated.View style={[styles.flex, { opacity: slide.at }]}>
+            <Pressable style={styles.scrim} onPress={() => setChatsOpen(false)} accessibilityLabel="Close menu" />
+          </Animated.View>
         </View>
       </Modal>
     </View>
@@ -290,12 +312,14 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent',
   },
   sheetRow: { flex: 1, flexDirection: 'row' },
-  sheet: { width: '84%', maxWidth: 360 },
+  sheet: { maxWidth: 360 },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 10 },
   pageBar: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 56, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   // Five tiles share a phone's width, so they keep every pixel for their names: "Settings" has to fit at 360 wide.
   tiles: { flexDirection: 'row', gap: 4, paddingHorizontal: 8, paddingBottom: 12 },
-  tile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 9, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  // The slot is what the row sizes (five across, all one height); the tile fills it and is what sinks when pressed.
+  tileSlot: { flex: 1, minWidth: 0 },
+  tile: { flexGrow: 1, alignItems: 'center', gap: 2, paddingVertical: 9, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
   tileText: { fontFamily: FONT.medium, letterSpacing: 0 },
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
 });

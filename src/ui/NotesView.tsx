@@ -9,6 +9,7 @@ import type { Note } from '../types';
 import { confirm, formatWhen } from './confirm';
 import { FeatureCard, Pill, SectionLabel } from './libraryBits';
 import { Card, Empty, Row, RowIcon } from './rows';
+import { Appear } from './motion';
 import { FONT, SPACE, STATUS_COLOURS } from './theme';
 
 function Editor({ note, onDone }: { note: Partial<Note>; onDone: () => void }) {
@@ -135,7 +136,7 @@ export function NotesView({ inBar, open, onOpened }: { inBar?: boolean; open?: s
     onOpened?.();
   }, [open, notes, onOpened]);
 
-  if (editing) return <Editor note={editing} onDone={() => setEditing(null)} />;
+  if (editing) return <Appear from="right" distance={24} style={styles.flex}><Editor note={editing} onDone={() => setEditing(null)} /></Appear>;
 
   return (
     <ScrollView contentContainerStyle={styles.page}>

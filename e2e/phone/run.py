@@ -363,25 +363,16 @@ def go_tab(name: str) -> None:
         print(f'  note: the menu was still open after tapping {name}; tapping it once more', file=sys.stderr)
         tap(min(find(screen(), text=name), key=lambda n: n.cy))
         wait_gone('the menu', timeout=6, desc='Close menu')
-    if name == 'Settings':
-        open_more_settings()
 
 
-def open_more_settings() -> None:
-    """Settings opens with most sections closed, each a single row. "Open all sections", at the top of the page, opens
-    them all, so checks see every row."""
-    scroll_to_top()  # the button is at the top, which may be above where Settings was left
-    for _ in range(3):
-        nodes = screen()
-        if find(nodes, text='Close all sections'):
-            return
-        opener = find(nodes, text='Open all sections')
-        if opener:
-            tap(opener[0])
-            wait_for('the Close all sections button', text='Close all sections')
-            return
-        time.sleep(1)
-    raise CheckFailed('no "Open all sections" button at the top of Settings')
+def go_settings(page: str) -> None:
+    """Open one of Settings' pages from its list: You, AI, Memory, Home, Libraries, Messages, Appearance, Your data or
+    Privacy. Choosing Settings in the menu always shows the list, even from one of its pages."""
+    go_tab('Settings')
+    scroll_to_top()
+    tap(scroll_to(f'{page} in the Settings list', timeout_swipes=4, text=page))
+    wait_for(f"the {page} page's back arrow", timeout=6, desc='Back to Settings')
+    time.sleep(0.4)  # the page slides in
 
 
 def editable(nodes: list[Node]) -> list[Node]:
@@ -681,7 +672,7 @@ def check_chat_send() -> str:
         end = time.time() + 180
         while True:
             nodes = screen()
-            if find(nodes, desc='Copy') and not find(nodes, desc='Stop'):
+            if reply_done(nodes):
                 break
             problem = find(nodes, text='Dismiss')
             if problem:
@@ -715,6 +706,11 @@ def append_and_restore(what: str, field: Node, extra: str = ' e2e') -> None:
     tap(field)
     wait_keyboard(True)
     key(123)  # cursor to the end
+    if original.endswith(extra):  # left by a run that was cut short while typing: take it out first
+        for _ in extra:
+            key(67)
+        time.sleep(0.5)
+        original = original[:-len(extra)]
     type_text(extra)
     time.sleep(0.6)
     focused = [n for n in editable(screen()) if n.focused]
@@ -757,8 +753,7 @@ def check_text_fields() -> str:
     if find(screen(), contains='E2E note'):
         raise CheckFailed('a test note was saved')
 
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('You')
     append_and_restore('Your name', labelled_field('Your name'))
     append_and_restore('Custom instructions', labelled_field('Custom instructions'))
     scroll_to_top()
@@ -767,8 +762,7 @@ def check_text_fields() -> str:
 
 def check_find_laptop() -> str:
     """Pairing status in Settings → Home, and Find my laptop (never unpairs)."""
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('Home')
     try:
         scroll_to('the Home section', timeout_swipes=8, contains="Use the laptop's AI")
         paired = True
@@ -782,12 +776,11 @@ def check_find_laptop() -> str:
             raise CheckFailed('paired, but no "Connected to" status')
         laptop_ai = [n for n in nodes if n.cls.endswith('Switch')]
         ai = f"; laptop's AI {'on' if laptop_ai[-1].checked else 'off'}" if laptop_ai else ''
-        # While connected, Find again lives under Advanced.
-        tap(scroll_to('Find again', timeout_swipes=16, text='Find again'))  # in the Advanced section
+        tap(scroll_to('Find again', timeout_swipes=8, text='Find again'))  # on the same page, under the status
         found = wait_for('"Found it at …"', timeout=60, contains='Found it at')
         where = re.search(r'Found it at (\S+)', found.label)
         scroll_to_top()
-        scroll_to('the Home section', timeout_swipes=8, contains="Use the laptop's AI")  # the Widget section sits above Home
+        scroll_to('the Home section', timeout_swipes=8, contains="Use the laptop's AI")
         wait_for('the connected status after finding', timeout=20, contains='Connected to')
         return f"paired and connected; Find again found it at {where.group(1) if where else '?'}{ai}"
 
@@ -821,8 +814,7 @@ def open_link(url: str) -> None:
 
 def home_pairing() -> str:
     """'paired' or 'not paired', from Settings → Home. Changes nothing."""
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('Home')
     try:
         scroll_to('the Home section', timeout_swipes=8, contains="Use the laptop's AI")
         return 'paired'
@@ -994,11 +986,11 @@ MODES = {'Cool': 'Cool: slower replies', 'Balanced': 'Balanced: quick replies', 
 
 
 def mode_buttons() -> dict[str, Node]:
-    """The Cool / Balanced / Max buttons under "Performance" (Answer length has a "Balanced" too)."""
+    """The Cool / Balanced / Max buttons under "Speed and heat", on Settings → AI."""
     nodes = screen()
-    label = find(nodes, text='Performance')
+    label = find(nodes, text='Speed and heat')
     if not label:
-        raise CheckFailed('no Performance setting on screen')
+        raise CheckFailed('no Speed and heat setting on screen')
     below = [n for n in nodes if n.label in MODES and label[0].y2 < n.cy < label[0].y2 + 250]
     return {n.label: n for n in below}
 
@@ -1016,10 +1008,8 @@ def current_mode() -> str | None:
 
 def check_performance() -> str:
     """Switch Cool, Max and back, and check each takes effect."""
-    go_tab('Settings')
-    scroll_to_top()
-    scroll_to('Speed and heat', contains='Speed and heat')
-    label = scroll_to('the performance buttons', text='Performance')
+    go_settings('AI')
+    label = scroll_to('Speed and heat', contains='Speed and heat')
     h = screen_height()
     if label.cy > h * 0.55:  # its buttons may still be behind the tab bar: bring them up a little, keeping the label on screen
         shell(f'input swipe 540 {int(h * 0.6)} 540 {int(h * 0.4)} 300')
@@ -1106,9 +1096,8 @@ PRIVACY_ROWS = ['What you say stays on your devices', 'Online only for downloads
 
 def check_privacy() -> str:
     """Settings → Privacy says what goes online (downloads, and web search if switched on). Nothing is tapped."""
-    go_tab('Settings')
-    scroll_to_top()
-    scroll_to('the Privacy section', timeout_swipes=14, text='Privacy')
+    go_settings('Privacy')
+    scroll_to('the Privacy page', timeout_swipes=4, text='Privacy')
     for title in PRIVACY_ROWS:
         scroll_to(f'the "{title}" row', timeout_swipes=4, text=title)
     if not find(screen(), contains='Hugging Face'):
@@ -1150,9 +1139,8 @@ def menu_items(first: Node) -> list[Node]:
 
 
 def check_voice_language() -> str:
-    """Settings → Voice lists the phone's offline speech packs; Back closes the menu; choosing one shows it, then it's put back."""
-    go_tab('Settings')
-    scroll_to_top()
+    """Settings → You lists the phone's offline speech packs; Back closes the menu; choosing one shows it, then it's put back."""
+    go_settings('You')
     if find(screen(), contains='no offline speech packs'):
         return 'this phone has no offline speech packs, so there is nothing to choose'
     change, before = voice_row()
@@ -1208,8 +1196,7 @@ def check_layout() -> str:
     lined_up(rights, "Memory buttons' right edges")
     title_x, button_x = min(lefts.values()), min(rights.values())
 
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('Home')
     checked = 'Memory'
     try:
         scroll_to('Settings → Home', timeout_swipes=8, contains="Use the laptop's AI")
@@ -1225,7 +1212,7 @@ def check_layout() -> str:
         lined_up({**l2, 'Memory titles': title_x}, 'Settings → Home row titles')
         lined_up({**r2, 'Memory buttons': button_x}, "Settings → Home buttons' right edges")
         checked += ', Settings → Home'
-    scroll_to_top()  # the AI section (with Photo understanding) now comes before Home
+    go_settings('AI')
     scroll_to('Photo understanding', text='Photo understanding')
     nodes = screen()
     l3, _ = check_rows(nodes, {'Notes search': '', 'Photo understanding': ''}, 'Settings → AI', dp)
@@ -1251,8 +1238,7 @@ def vibrate_switch() -> Node:
 
 def check_haptics() -> str:
     """The "Vibrate on taps" switch turns off and on, and is put back as it was."""
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('Appearance')
     original = vibrate_switch().checked
     try:
         tap(vibrate_switch())
@@ -1275,8 +1261,7 @@ WEB_PROMPT = 'E2E check: latest Expo SDK version'
 
 
 def web_switch() -> Node:
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('AI')
     row = scroll_to('Search the web', text='Search the web')
     switches = [n for n in screen() if n.cls.endswith('Switch') and abs(n.cy - row.cy) < 120]
     if not switches:
@@ -1477,12 +1462,22 @@ def typed_send(prompt: str, timeout: float = 8) -> Node:
         time.sleep(0.5)
 
 
+CARD_BUTTONS = ('Add to calendar', 'Set alarm', 'Start timer')
+
+
+def reply_done(nodes) -> bool:
+    """The reply has finished: Stop is gone, and there is Copy under it or, for a reply that is only a card, the card's button."""
+    if find(nodes, desc='Stop'):
+        return False
+    return bool(find(nodes, desc='Copy') or any(find(nodes, text=t) for t in CARD_BUTTONS))
+
+
 def wait_reply(timeout: float = 180) -> None:
     """Until the reply has finished (Copy is there and Stop isn't)."""
     end = time.time() + timeout
     while True:
         nodes = screen()
-        if find(nodes, desc='Copy') and not find(nodes, desc='Stop'):
+        if reply_done(nodes):
             return
         if find(nodes, text='Dismiss'):
             raise CheckFailed('the reply failed with an error card')
@@ -2002,8 +1997,7 @@ def add_fact(fact: str) -> None:
 def check_backup() -> str:
     """Encrypted backups: turn on with a passphrase and a folder, then restore a forgotten fact from the file."""
     global picker_open
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('Your data')
     if backup_switch().checked:
         # Backups are already set up: leave them as they are and only check "Back up now".
         before = [n.text for n in screen() if n.text.startswith('Last backup')]
@@ -2020,8 +2014,7 @@ def check_backup() -> str:
         add_fact(BACKUP_FACT)
 
         # Turn on: passphrase, then the folder.
-        go_tab('Settings')
-        scroll_to_top()
+        go_settings('Your data')
         tap(backup_switch())
         time.sleep(1.5)  # the form opens with its first box focused and the keyboard up
         scroll_to('the passphrase box', timeout_swipes=4, text='Passphrase again')
@@ -2064,7 +2057,7 @@ def check_backup() -> str:
         go_tab('Memory')
         if not forget('E2E backup fact'):
             raise CheckFailed('could not forget the test fact before restoring')
-        go_tab('Settings')
+        go_settings('Your data')
         tap(scroll_to('the Restore row', text='Restore an encrypted backup'))
         end = time.time() + 15
         while PICKER not in foreground():
@@ -2096,12 +2089,12 @@ def check_backup() -> str:
         go_tab('Memory')
         forget('E2E backup fact')
         if turned_on:
-            go_tab('Settings')
+            go_settings('Your data')
             if backup_switch().checked:
                 tap(backup_switch())
                 confirm_alert('Turn off')
         else:
-            go_tab('Settings')
+            go_settings('Your data')
             if find(screen(), text='Choose folder'):
                 tap(wait_for('Cancel', text='Cancel'))
         adb('shell', f'rm -rf {BACKUP_DIR}', check=False)
@@ -2171,7 +2164,7 @@ def ask_and_wait(prompt: str, timeout: float = 180, web: bool = False) -> None:
     end = time.time() + timeout
     while True:
         nodes = screen()
-        if find(nodes, desc='Copy') and not find(nodes, desc='Stop'):
+        if reply_done(nodes):
             return
         if find(nodes, text='Dismiss'):
             raise CheckFailed('the reply failed with an error card')
@@ -2305,7 +2298,7 @@ def wait_reply(timeout: float = 180) -> None:
     end = time.time() + timeout
     while True:
         nodes = screen()
-        if find(nodes, desc='Copy') and not find(nodes, desc='Stop'):
+        if reply_done(nodes):
             return
         if find(nodes, text='Dismiss'):
             raise CheckFailed('the reply failed with an error card')
@@ -2368,7 +2361,7 @@ def check_actions() -> str:
         tap(wait_for('the Send button', desc='Send'))
         hide_keyboard()
         wait_reply()
-        wait_for('the Set alarm button on the alarm card', timeout=10, text='Set alarm')
+        wait_for('the Set alarm button on the alarm card', timeout=120, text='Set alarm')
         if not find(screen(), contains='06:15') and not find(screen(), contains='6:15'):
             raise CheckFailed('the alarm card does not show 06:15')
         # Add to calendar: the calendar opens with the event filled in. Nothing is tapped there.
@@ -2426,8 +2419,7 @@ def check_widget() -> str:
     receivers = adb('shell', f'cmd package query-receivers --components -a android.appwidget.action.APPWIDGET_UPDATE -p {PKG}', check=False)
     if WIDGET not in receivers:
         raise CheckFailed('the widget is not registered with Android')
-    go_tab('Settings')
-    scroll_to_top()
+    go_settings('Appearance')
     row = scroll_to('the Home-screen widget row', text='Home-screen widget')
     # Links any app could send: none is the widget's own, so none may start listening or open a new chat.
     for url in ('aislet://talk', 'aislet://new', f"aislet://talk?k={'0' * 32}", f"aislet://new?k={'ab' * 16}&x=1", 'aislet://talk/?k='):
@@ -2734,8 +2726,8 @@ def post_test_message(tag: str, *texts: str) -> None:
 def messages_switch(reopen: bool = False) -> Node:
     if reopen:
         go_tab('Memory')  # Settings reads the phone's state afresh each time it opens
-    go_tab('Settings')
-    row = scroll_to('Read messages in Settings', timeout_swipes=24, text='Read messages')
+    go_settings('Messages')
+    row = scroll_to('Read messages in Settings', timeout_swipes=8, text='Read messages')
     switches = [n for n in screen() if n.cls.endswith('Switch') and abs(n.cy - row.cy) < 160]
     if not switches:
         raise CheckFailed('no switch on the "Read messages" row')
@@ -2991,6 +2983,8 @@ def main() -> int:
                 if used and tries < 3 and args.wait:
                     print(f'AGAIN {name} ({took:.0f} s): {e}. The phone was in use, so this check runs again once it is free.', flush=True)
                     if wait_until_free(args.wait):
+                        if foreground() != PKG:
+                            back_to_aislet()  # left on the home screen: nothing there is touched
                         continue
                 failed += 1
                 print(f'FAIL {name} ({took:.0f} s): {e}', flush=True)

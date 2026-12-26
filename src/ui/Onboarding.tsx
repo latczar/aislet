@@ -12,6 +12,7 @@ import { cancelDownload, startDownload, useDownload } from './downloads';
 import { useKeyboardInset } from './keyboard';
 import { IconBadge } from './libraryBits';
 import { ScanPair } from './ScanPair';
+import { Appear } from './motion';
 import { FONT, RADIUS, STATUS_COLOURS } from './theme';
 
 function Step({ n, of }: { n: number; of: number }) {
@@ -139,6 +140,7 @@ export function Onboarding() {
       <ScrollView contentContainerStyle={[styles.page, { paddingTop: insets.top + 32, paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
         <Step n={step} of={2} />
         {step === 1 ? (
+          <Appear key="name" duration={260}>
           <View style={styles.block}>
             <Image source={require('../../assets/icon.png')} style={styles.logo} />
             <Text variant="displaySmall" style={styles.title}>Welcome to {APP_NAME}</Text>
@@ -158,8 +160,9 @@ export function Onboarding() {
               Continue
             </Button>
           </View>
+          </Appear>
         ) : (
-          <GetModel onDone={() => updateSettings({ onboarded: true })} />
+          <Appear key="model" from="right" distance={24}><GetModel onDone={() => updateSettings({ onboarded: true })} /></Appear>
         )}
       </ScrollView>
     </View>
